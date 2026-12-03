@@ -2,7 +2,7 @@
 
 A Discord bot for gaming friend groups. Lolroaster links Discord users to their Riot and Steam accounts, shows League ranks and champion mastery, tracks live games as they happen, keeps a server leaderboard and a weekly playtime leaderboard, and calls people out when they start playing, with a bit of roasting along the way.
 
-Everything social is opt-in: the bot only reacts to, replies to, or shows the games of people who turn it on with `/roast toggle`. Run `/help` in Discord for a quick tour, with a page for each category.
+Everything social is opt-in: the bot only reacts to, replies to, or shows the games of people who turn it on with `/roast toggle`. The `/lol` and `/deadlock` rank leaderboards work differently: linking your Riot or Steam account is what adds you to them. Run `/help` in Discord for a quick tour, with a page for each category.
 
 ## Features
 
@@ -12,10 +12,11 @@ Everything social is opt-in: the bot only reacts to, replies to, or shows the ga
 | --- | --- |
 | `/lol link <game_name> <tag_line>` | Links your Riot ID and shows your level, Solo/Duo rank and a top-3 mastery banner |
 | `/lol account` | Shows your linked account with Solo/Duo and Flex ranks |
+| `/lol unlink` | Unlinks your Riot account, which also takes you off `/lol leaderboard` |
 | `/lol mastery` | Lists your top champion masteries |
 | `/lol live` | Posts a live-game card for you or an opted-in player, refreshes it every 60 seconds, and swaps in the final result (win/loss, KDA, duration) when the game ends |
 | `/lol lastgame` | Shows the result of the most recent game for you or an opted-in player |
-| `/lol leaderboard` | Ranks the server's opted-in players by Solo/Duo, then Flex |
+| `/lol leaderboard` | Ranks everyone in the server who linked a Riot account by Solo/Duo, then Flex |
 
 Riot IDs are cleaned of invisible Unicode characters that sneak in when they're copied, and failed lookups explain what went wrong: an expired API key, an account that doesn't exist, a rate limit, or a Riot outage.
 
@@ -23,7 +24,7 @@ Riot IDs are cleaned of invisible Unicode characters that sneak in when they're 
 
 | Command | What it does |
 | --- | --- |
-| `/deadlock leaderboard` | Ranks the server's opted-in players by Deadlock badge, with each player's rank change and win streak from their last ranked match |
+| `/deadlock leaderboard` | Ranks everyone in the server who linked Steam by Deadlock badge, with each player's rank change and win streak from their last ranked match |
 
 It uses the Steam accounts from `/steam link`, so there's no separate account to link. Ranks come from the community [Deadlock API](https://deadlock-api.com), which needs no API key.
 
@@ -62,7 +63,7 @@ When an opted-in member starts playing a tracked game, the bot posts a ping, men
 | Command | What it does |
 | --- | --- |
 | `/help` | Shows what the bot can do, with a dropdown for each category |
-| `/roast toggle` | Opts you in or out of bot interactions |
+| `/roast toggle` | Opts you in or out of bot interactions. Opting in offers buttons to link your Riot and Steam accounts right there, or skip for later |
 | `/roast toggle-user <user>` | (Admin) Opts a user out |
 | `/settings` | (Manage Server) Turns the bot on or off for the server and picks which channels it talks in |
 | `/channel list` | Lists the channels the bot is allowed to talk in |

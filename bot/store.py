@@ -202,6 +202,10 @@ def get_link(discord_id: str) -> dict | None:
         return {"puuid": row[0], "game_name": row[1], "tag_line": row[2]}
     return None
 
+# Removes a user's linked Riot account. Returns False if they had none.
+def delete_link(discord_id: str) -> bool:
+    return _execute("DELETE FROM riot_links WHERE discord_id = %s", (discord_id,)).rowcount > 0
+
 # Toggles a user's opt-in status. If they were opted in they are removed, and vice versa.
 # Returns True if the user is now opted in, False if they are now opted out.
 def toggle_user_opt_in(discord_id: str) -> bool:

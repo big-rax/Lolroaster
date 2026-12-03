@@ -11,6 +11,8 @@ TIMEOUT = aiohttp.ClientTimeout(total=10)
 
 
 async def _get(path: str, **params) -> dict:
+    if not STEAM_API_KEY:
+        raise RuntimeError("STEAM_API_KEY is not set. Add it to .env (get one at https://steamcommunity.com/dev/apikey)")
     async with aiohttp.ClientSession(timeout=TIMEOUT) as session:
         async with session.get(f"{API}/{path}", params={"key": STEAM_API_KEY, **params}) as resp:
             resp.raise_for_status()

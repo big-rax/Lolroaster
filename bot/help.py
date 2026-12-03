@@ -27,10 +27,11 @@ HELP_PAGES: dict[str, dict] = {
         "items": [
             ("/lol link", "Connect your Riot ID and show your rank and top champs", False),
             ("/lol account", "Your linked account with Solo/Duo and Flex ranks", False),
+            ("/lol unlink", "Unlink your Riot account and leave the leaderboard", False),
             ("/lol mastery", "Your top champion masteries", False),
             ("/lol live", "Post a live game card that updates every minute", False),
             ("/lol lastgame", "Result of your (or a friend's) most recent game", False),
-            ("/lol leaderboard", "Rank the server's opted-in players", False),
+            ("/lol leaderboard", "Rank everyone here who linked a Riot account", False),
         ],
         "footer": "NA accounts only for now",
     },
@@ -40,8 +41,8 @@ HELP_PAGES: dict[str, dict] = {
         "title": "Deadlock (/deadlock)",
         "intro": "Uses the Steam account you linked with /steam link, so there's nothing extra to set up.",
         "items": [
-            ("/deadlock leaderboard", "Rank the server's opted-in players by their Deadlock badge", False),
-            ("/steam link", "Link Steam first so you show up", False),
+            ("/deadlock leaderboard", "Rank everyone here who linked Steam by their Deadlock badge", False),
+            ("/steam link", "Link Steam to show up on the leaderboard", False),
         ],
         "footer": "Ranks from deadlock-api.com",
     },

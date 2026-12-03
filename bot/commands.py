@@ -6,7 +6,7 @@ import discord
 from discord import app_commands
 from pyke import Continent, Pyke, exceptions, DataDragon
 from bot.riot_api import get_account_info, riot_error_message, clean_riot_id_part, get_champion_mastery, get_all_ranks, rank_sort_key, get_live_game, get_match_result, get_champion_name_map, get_latest_patch, build_mastery_banner
-from bot.store import save_link, get_allowed_channels, get_link, toggle_user_opt_in, get_all_links, is_user_opted_in, save_steam_link, delete_steam_link, get_all_steam_links, get_opted_in_ids, set_ping_channel, toggle_ping_mentions
+from bot.store import save_link, delete_link, get_allowed_channels, get_link, toggle_user_opt_in, get_all_links, is_user_opted_in, save_steam_link, get_steam_link, delete_steam_link, get_all_steam_links, set_ping_channel, toggle_ping_mentions
 from bot.steam import resolve_steam_id, get_profile, get_owned_games
 from bot.config import BASE_DIR, WORDLE_BOT_ID
 from bot.wordle import is_wordle_summary, wordle_number_for, wordle_date, build_wordle_roasts
@@ -54,14 +54,18 @@ def register_commands(tree: app_commands.CommandTree, api: Pyke, ddragon: DataDr
     @lol.command(name="link", description="Links your Riot account")
     async def riot_link(interaction: discord.Interaction, game_name: str, tag_line: str) -> None:
         await interaction.response.defer()
+        await _finish_riot_link(interaction, game_name, tag_line)
 
+    # Shared by /lol link and the link prompt after /roast toggle. Expects the interaction to be deferred.
+    # Returns True if the account was linked.
+    async def _finish_riot_link(interaction: discord.Interaction, game_name: str, tag_line: str) -> bool:
         try:
             info = await get_account_info(api, game_name, tag_line)
         except Exception as e:
             print(f"Riot API ERROR: {e}", flush=True)
             riot_id = f"{clean_riot_id_part(game_name)}#{clean_riot_id_part(tag_line)}"
             await interaction.followup.send(riot_error_message(e, riot_id))
-            return
+            return False
 
         save_link(
             discord_id=str(interaction.user.id),
@@ -81,7 +85,7 @@ def register_commands(tree: app_commands.CommandTree, api: Pyke, ddragon: DataDr
         embed = discord.Embed(title=f"{info['gameName']}#{info['tagLine']}", color=discord.Color.blue())
         embed.add_field(name="Level", value=str(info["summonerLevel"]), inline=True)
         embed.add_field(name="Solo/Duo Rank", value=rank_str, inline=True)
-        embed.set_footer(text=f"Linked to {interaction.user.display_name}")
+        embed.set_footer(text=f"Linked to {interaction.user.display_name} · You'll show up on /lol leaderboard")
 
         if masteries and masteries[0].get("championName") == "Teemo":
             embed.add_field(name="", value="This user might be on a list...😈", inline=False)
@@ -95,6 +99,7 @@ def register_commands(tree: app_commands.CommandTree, api: Pyke, ddragon: DataDr
             cat = discord.File(os.path.join(BASE_DIR, "bot", "assets", "cat_laugh.png"), "cat_laugh.png")
             embed.set_image(url="attachment://cat_laugh.png")
             await interaction.followup.send(embed=embed, file=cat)
+        return True
 
     # Fetches the top champion masteries for the calling user's linked Riot account
     # and displays them in an embed ordered by mastery points.
@@ -141,11 +146,93 @@ def register_commands(tree: app_commands.CommandTree, api: Pyke, ddragon: DataDr
 
     # Toggles the calling user's opt-in status for bot interactions (roasts, leaderboard, etc.).
     # Responds ephemerally so only the user sees the confirmation.
+    class RiotLinkModal(discord.ui.Modal, title="Link your Riot account"):
+        def __init__(self, prompt: "LinkPromptView"):
+            super().__init__()
+            self.prompt = prompt
+            self.game_name_input = discord.ui.TextInput(placeholder="bobo the ape", max_length=32)
+            self.tag_line_input = discord.ui.TextInput(placeholder="NA1", max_length=8)
+            self.add_item(discord.ui.Label(text="Game name", component=self.game_name_input))
+            self.add_item(discord.ui.Label(text="Tag line", description="The part after the #", component=self.tag_line_input))
+
+        async def on_submit(self, interaction: discord.Interaction) -> None:
+            await interaction.response.defer()  # public, same as /lol link
+            if await _finish_riot_link(interaction, self.game_name_input.value, self.tag_line_input.value):
+                await self.prompt.mark_linked(self.prompt.riot_button, "Riot linked")
+
+    class SteamLinkModal(discord.ui.Modal, title="Link your Steam account"):
+        def __init__(self, prompt: "LinkPromptView"):
+            super().__init__()
+            self.prompt = prompt
+            self.profile_input = discord.ui.TextInput(placeholder="https://steamcommunity.com/id/yourname", max_length=200)
+            self.add_item(discord.ui.Label(
+                text="Steam profile", description="Your profile link, custom URL name or SteamID64", component=self.profile_input,
+            ))
+
+        async def on_submit(self, interaction: discord.Interaction) -> None:
+            await interaction.response.defer(ephemeral=True)
+            if await _finish_steam_link(interaction, self.profile_input.value):
+                await self.prompt.mark_linked(self.prompt.steam_button, "Steam linked")
+
+    # Shown after someone opts in with /roast toggle: buttons for whichever accounts they haven't linked yet,
+    # plus a way to skip. The message is ephemeral, so only the person who opted in can press them.
+    class LinkPromptView(discord.ui.View):
+        def __init__(self, toggle_interaction: discord.Interaction, need_riot: bool, need_steam: bool):
+            super().__init__(timeout=14 * 60)  # inside the 15-minute window for editing the prompt
+            self.toggle_interaction = toggle_interaction
+            if not need_riot:
+                self.remove_item(self.riot_button)
+            if not need_steam:
+                self.remove_item(self.steam_button)
+
+        @discord.ui.button(label="Link Riot", emoji="⚔️", style=discord.ButtonStyle.primary)
+        async def riot_button(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+            await interaction.response.send_modal(RiotLinkModal(self))
+
+        @discord.ui.button(label="Link Steam", emoji="🎮", style=discord.ButtonStyle.primary)
+        async def steam_button(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+            await interaction.response.send_modal(SteamLinkModal(self))
+
+        @discord.ui.button(label="Maybe later", style=discord.ButtonStyle.secondary)
+        async def later_button(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+            self.stop()
+            await interaction.response.edit_message(
+                content="You will now be roasted (when the occasion calls for it)\n\n"
+                        "No problem. Link anytime with `/lol link` and `/steam link`.",
+                view=None,
+            )
+
+        # Greys out a button once that account is linked; drops the prompt's buttons when nothing is left to link.
+        async def mark_linked(self, button: discord.ui.Button, label: str) -> None:
+            button.disabled, button.label, button.style = True, label, discord.ButtonStyle.success
+            if all(b.disabled for b in (self.riot_button, self.steam_button) if b in self.children):
+                self.remove_item(self.later_button)
+                self.stop()
+            try:
+                await self.toggle_interaction.edit_original_response(view=self)
+            except discord.HTTPException:
+                pass  # the prompt is past its edit window or was dismissed
+
     @roast.command(name="toggle", description="Toggle whether the bot interacts with you")
     async def roast_toggle(interaction: discord.Interaction) -> None:
-        opted_in = toggle_user_opt_in(str(interaction.user.id))
+        user_id = str(interaction.user.id)
+        opted_in = toggle_user_opt_in(user_id)
         if opted_in:
-            await interaction.response.send_message("You will now be roasted (when the occasion calls for it)", ephemeral=True)
+            need_riot, need_steam = get_link(user_id) is None, get_steam_link(user_id) is None
+            if not (need_riot or need_steam):
+                await interaction.response.send_message("You will now be roasted (when the occasion calls for it)", ephemeral=True)
+                return
+            accounts = []
+            if need_riot:
+                accounts.append("• **Riot**: shows you on `/lol leaderboard` and lets you track live games")
+            if need_steam:
+                accounts.append("• **Steam**: shows you on `/deadlock leaderboard` and uses your real playtime in roasts")
+            await interaction.response.send_message(
+                "You will now be roasted (when the occasion calls for it)\n\n"
+                "Link your accounts to get the most out of it:\n" + "\n".join(accounts),
+                view=LinkPromptView(interaction, need_riot, need_steam),
+                ephemeral=True,
+            )
         else:
             await interaction.response.send_message("You will no longer be roasted... at least by me.", ephemeral=True)
 
@@ -684,6 +771,14 @@ def register_commands(tree: app_commands.CommandTree, api: Pyke, ddragon: DataDr
     # Displays the calling user's currently linked Riot account and their Solo/Duo and Flex ranks.
     # Uses Components V2 layout with a container, section header, rank blocks, and footer.
     # Notifies the user if they haven't linked an account yet.
+    # Removes the caller's Riot link, which also takes them off /lol leaderboard.
+    @lol.command(name="unlink", description="Unlink your Riot account and leave the League leaderboard")
+    async def lol_unlink(interaction: discord.Interaction) -> None:
+        if delete_link(str(interaction.user.id)):
+            await interaction.response.send_message("Unlinked your Riot account. You're off /lol leaderboard too.", ephemeral=True)
+        else:
+            await interaction.response.send_message("You don't have a Riot account linked.", ephemeral=True)
+
     @lol.command(name="account", description="Displays your currently linked Riot account")
     async def account(interaction: discord.Interaction) -> None:
         try:
@@ -765,7 +860,7 @@ def register_commands(tree: app_commands.CommandTree, api: Pyke, ddragon: DataDr
             traceback.print_exc()  # full details stay in the server logs, not the channel
             await interaction.followup.send(content="Something went wrong loading your account.", ephemeral=True)
 
-    # Builds and sends a leaderboard embed for all opted-in users who have linked Riot accounts.
+    # Builds and sends a leaderboard embed for every server member who has linked a Riot account.
     # Fetches Solo/Duo and Flex ranks for each user, sorts by rank, and displays them with
     # tier/division emojis and LP. Ranked players are shown above a separator from unranked ones.
     # Embed color reflects the highest-ranked Solo/Duo player's tier.
@@ -806,10 +901,8 @@ def register_commands(tree: app_commands.CommandTree, api: Pyke, ddragon: DataDr
             }
 
             player_entries = []
+            # Linking a Riot account is what puts someone on this board, so /roast toggle isn't required
             for link in links:
-                if not is_user_opted_in(link["discord_id"]):
-                    continue
-
                 member = interaction.guild.get_member(int(link["discord_id"]))
                 if member is None:
                     try:
@@ -864,7 +957,7 @@ def register_commands(tree: app_commands.CommandTree, api: Pyke, ddragon: DataDr
 
             embed = discord.Embed(title="🏆 Server Leaderboard", color=embed_color)
             embed.add_field(name="Rankings", value="\n".join(lines) or "No players yet.", inline=False)
-            embed.set_footer(text=f"Requested by {interaction.user.display_name}")
+            embed.set_footer(text=f"Want to be included in the leaderboard? Link your Riot account using /lol link!\nRequested by {interaction.user.display_name}")
 
             await interaction.followup.send(embed=embed)
 
@@ -883,20 +976,25 @@ def register_commands(tree: app_commands.CommandTree, api: Pyke, ddragon: DataDr
     @app_commands.describe(profile="Your Steam profile link, custom URL name, or SteamID64")
     async def steam_link(interaction: discord.Interaction, profile: app_commands.Range[str, 1, 200]) -> None:
         await interaction.response.defer(ephemeral=True)
+        await _finish_steam_link(interaction, profile)
+
+    # Shared by /steam link and the link prompt after /roast toggle. Expects the interaction to be deferred.
+    # Returns True if the account was linked.
+    async def _finish_steam_link(interaction: discord.Interaction, profile: str) -> bool:
         try:
             steam_id = await resolve_steam_id(profile)
             info = await get_profile(steam_id) if steam_id else None
         except Exception as e:
             print(f"Steam lookup failed: {e!r}", flush=True)
             await interaction.followup.send("Couldn't reach Steam right now. Try again in a bit.", ephemeral=True)
-            return
+            return False
         if info is None:
             await interaction.followup.send(
                 "Couldn't find that Steam account. Paste your profile link, "
                 "e.g. `https://steamcommunity.com/id/yourname`.",
                 ephemeral=True,
             )
-            return
+            return False
 
         save_steam_link(str(interaction.user.id), steam_id)
         try:
@@ -910,18 +1008,21 @@ def register_commands(tree: app_commands.CommandTree, api: Pyke, ddragon: DataDr
                 "Your game details are private, so I can't see your playtime yet. In Steam, go to "
                 "Edit Profile → Privacy Settings and set **Game details** to Public."
             )
-        await interaction.followup.send(f"Linked to Steam account **{info['name']}**. {note}", ephemeral=True)
+        await interaction.followup.send(
+            f"Linked to Steam account **{info['name']}**. You'll show up on /deadlock leaderboard. {note}", ephemeral=True
+        )
+        return True
 
     @steam.command(name="unlink", description="Unlink your Steam account")
     async def steam_unlink(interaction: discord.Interaction) -> None:
         if delete_steam_link(str(interaction.user.id)):
-            await interaction.response.send_message("Unlinked your Steam account.", ephemeral=True)
+            await interaction.response.send_message("Unlinked your Steam account. You're off /deadlock leaderboard too.", ephemeral=True)
         else:
             await interaction.response.send_message("You don't have a Steam account linked.", ephemeral=True)
 
     deadlock = app_commands.Group(name="deadlock", description="Deadlock ranks and stats")
 
-    # Ranks the server's opted-in players by their Deadlock badge, using the Steam accounts from /steam link.
+    # Ranks every server member who linked Steam by their Deadlock badge, using the accounts from /steam link.
     # One batch request to the community Deadlock API covers everyone.
     @deadlock.command(name="leaderboard", description="Shows the server's Deadlock ranked leaderboard")
     async def deadlock_leaderboard(interaction: discord.Interaction) -> None:
@@ -932,11 +1033,9 @@ def register_commands(tree: app_commands.CommandTree, api: Pyke, ddragon: DataDr
         except discord.NotFound:
             return
 
-        opted_in = get_opted_in_ids()
+        # Linking Steam is what puts someone on this board, so /roast toggle isn't required
         players = []  # (member, account_id)
         for discord_id, steam_id in get_all_steam_links().items():
-            if discord_id not in opted_in:
-                continue
             member = interaction.guild.get_member(int(discord_id))
             if member is not None:
                 players.append((member, dl.account_id_from_steam_id(steam_id)))
@@ -997,7 +1096,7 @@ def register_commands(tree: app_commands.CommandTree, api: Pyke, ddragon: DataDr
             embed.set_thumbnail(url=dl.rank_image_url(top["rank"], top["subrank"]))
         else:
             embed.color = discord.Color.dark_grey()
-        embed.set_footer(text="Link Steam with /steam link · Ranks from deadlock-api.com")
+        embed.set_footer(text="Want to be included in the leaderboard? Link your Steam account using /steam link!\nRanks from deadlock-api.com")
         await interaction.followup.send(embed=embed)
 
     register_help(tree)
