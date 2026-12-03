@@ -109,6 +109,26 @@ def init_db() -> None:
         CREATE INDEX IF NOT EXISTS game_sessions_user_game
         ON game_sessions (discord_id, lower(game_name), started_at)
     """)
+    # AI roasts: what each model cost per calendar month (UTC), for the monthly budget cap
+    _execute("""
+        CREATE TABLE IF NOT EXISTS ai_usage (
+            month DATE NOT NULL,
+            model TEXT NOT NULL,
+            calls INTEGER NOT NULL DEFAULT 0,
+            cost_usd DOUBLE PRECISION NOT NULL DEFAULT 0,
+            PRIMARY KEY (month, model)
+        )
+    """)
+    # AI captions written for a posted weekly leaderboard, so page flips and later views show the same ones
+    _execute("""
+        CREATE TABLE IF NOT EXISTS leaderboard_captions (
+            guild_id TEXT NOT NULL,
+            week_start DATE NOT NULL,
+            category TEXT NOT NULL,
+            caption TEXT NOT NULL,
+            PRIMARY KEY (guild_id, week_start, category)
+        )
+    """)
 
 # Saves a server's bot settings. mode is ignored by the bot while enabled is False.
 def set_guild_settings(guild_id: str, enabled: bool, mode: str = "specific") -> None:
@@ -354,3 +374,30 @@ def get_sessions_between(discord_ids: list[str], start: datetime, end: datetime)
         SELECT discord_id, game_name, started_at, ended_at FROM game_sessions
         WHERE discord_id = ANY(%s) AND started_at < %s AND (ended_at IS NULL OR ended_at > %s)
     """, (discord_ids, end, start)).fetchall()
+
+def add_ai_usage(month: date, model: str, cost_usd: float) -> None:
+    _execute("""
+        INSERT INTO ai_usage (month, model, calls, cost_usd) VALUES (%s, %s, 1, %s)
+        ON CONFLICT (month, model) DO UPDATE SET
+            calls = ai_usage.calls + 1, cost_usd = ai_usage.cost_usd + excluded.cost_usd
+    """, (month, model, cost_usd))
+
+# Total spent on AI roasts this month, across models
+def get_ai_spend(month: date) -> float:
+    row = _execute("SELECT COALESCE(SUM(cost_usd), 0) FROM ai_usage WHERE month = %s", (month,)).fetchone()
+    return float(row[0])
+
+def save_leaderboard_captions(guild_id: str, week_start: date, captions: dict[str, str]) -> None:
+    for category, caption in captions.items():
+        _execute("""
+            INSERT INTO leaderboard_captions (guild_id, week_start, category, caption) VALUES (%s, %s, %s, %s)
+            ON CONFLICT (guild_id, week_start, category) DO UPDATE SET caption = excluded.caption
+        """, (guild_id, week_start, category, caption))
+
+# {category key: caption} for a posted week, empty if it got canned captions
+def get_leaderboard_captions(guild_id: str, week_start: date) -> dict[str, str]:
+    rows = _execute(
+        "SELECT category, caption FROM leaderboard_captions WHERE guild_id = %s AND week_start = %s",
+        (guild_id, week_start),
+    ).fetchall()
+    return dict(rows)

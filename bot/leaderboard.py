@@ -12,9 +12,11 @@ from discord import app_commands
 
 from .activities import tracked_games
 from .events import find_announce_channel
+from . import roaster
 from .store import (
-    get_guild_settings, get_opted_in_ids, get_recording_start, get_sessions_between,
-    set_leaderboard_enabled, set_leaderboard_last_week, set_leaderboard_tz,
+    get_guild_settings, get_leaderboard_captions, get_opted_in_ids, get_recording_start, get_sessions_between,
+    is_user_opted_in, save_leaderboard_captions, set_leaderboard_enabled, set_leaderboard_last_week,
+    set_leaderboard_tz,
 )
 
 DEFAULT_TZ = "America/Los_Angeles"
@@ -199,29 +201,43 @@ def _counted_games(guild_id: int) -> set[str]:
     return set(tracked_games(guild_id)) - WIP_GAMES - NOT_GAMES
 
 
+# Opted-in members' stats for the week starting on `monday` and the week before, plus the server's
+# timezone. Last week is None if the bot wasn't recording for all of it. member_ids narrows it down.
+def week_stats(
+    guild: discord.Guild, monday: date, member_ids: set[str] | None = None
+) -> tuple[dict[str, PlayerWeek], dict[str, PlayerWeek] | None, ZoneInfo]:
+    tz = server_tz(get_guild_settings(str(guild.id)))
+    start, end = _week_bounds(monday, tz)
+    last_start, _ = _week_bounds(monday - timedelta(days=7), tz)
+    opted_in = get_opted_in_ids()
+    members = [str(m.id) for m in guild.members if not m.bot and str(m.id) in opted_in]
+    if member_ids is not None:
+        members = [m for m in members if m in member_ids]
+    games = _counted_games(guild.id)
+    rows = [r for r in get_sessions_between(members, last_start, end) if r[1].lower() in games]
+
+    now = datetime.now(timezone.utc)
+    this = summarize(rows, start, end, tz, now)
+    recording_start = get_recording_start()
+    covered = recording_start is not None and recording_start <= last_start
+    last = summarize(rows, last_start, start, tz, now) if covered else None
+    return this, last, tz
+
+
+def _display_name(guild: discord.Guild, uid: str) -> str:
+    member = guild.get_member(int(uid))
+    return member.display_name if member else "someone"
+
+
 # Page 0 is the overview (top 3 of every stat), then each stat gets a page ranking everyone who played.
 # Returns (embed, every page's title) for the week starting on `monday`, or None if no opted-in member
 # played anything. A page past the end shows the last page, since stats nobody scored in are left out.
 def build_leaderboard(
     guild: discord.Guild, monday: date, so_far: bool = False, page: int = 0
 ) -> tuple[discord.Embed, list[str]] | None:
-    settings = get_guild_settings(str(guild.id))
-    tz = server_tz(settings)
-    start, end = _week_bounds(monday, tz)
-    last_start, _ = _week_bounds(monday - timedelta(days=7), tz)
-    opted_in = get_opted_in_ids()
-    members = [str(m.id) for m in guild.members if not m.bot and str(m.id) in opted_in]
-    games = _counted_games(guild.id)
-    rows = [r for r in get_sessions_between(members, last_start, end) if r[1].lower() in games]
-
-    now = datetime.now(timezone.utc)
-    this = summarize(rows, start, end, tz, now)
+    this, last, tz = week_stats(guild, monday)
     if not this:
         return None
-    # Only compare with last week if the bot was recording for all of it
-    recording_start = get_recording_start()
-    covered = recording_start is not None and recording_start <= last_start
-    last = summarize(rows, last_start, start, tz, now) if covered else None
     stats = [c for c in categories(this, last) if ranking(this, c, top_only=True)]
     pages = [OVERVIEW_TITLE] + [c.title for c in stats]
     page = max(0, min(page, len(pages) - 1))
@@ -231,12 +247,16 @@ def build_leaderboard(
     title = "📊 This week so far" if so_far else "📊 Weekly leaderboard"
     if page == 0:
         embed = discord.Embed(title=title, description=dates, color=discord.Color.gold())
+        ai_captions = {} if so_far else get_leaderboard_captions(str(guild.id), monday)
         for category in stats:
             entries = ranking(this, category, top_only=True)
             lines = [f"{_place(i)} <@{uid}> {text}" for i, (uid, text) in enumerate(entries)]
             if not so_far:
-                # Seeded by week so the caption stays the same when flipping back to this page
-                caption = random.Random(f"{monday}{category.key}").choice(CAPTIONS[category.key])
+                # AI-written when the post got them, otherwise canned. Canned ones are seeded by week
+                # so the caption stays the same when flipping back to this page.
+                caption = ai_captions.get(category.key) or random.Random(f"{monday}{category.key}").choice(
+                    CAPTIONS[category.key]
+                )
                 lines.append(f"-# {caption}")
             embed.add_field(name=category.title, value="\n".join(lines), inline=False)
     else:
@@ -295,6 +315,29 @@ def leaderboard_view(monday: date, so_far: bool, page: int, pages: list[str]) ->
     return view
 
 
+# Has the AI write the overview captions for a finished week and saves them. Any failure leaves the
+# canned captions in place.
+async def _write_captions(guild: discord.Guild, monday: date) -> None:
+    if not roaster.enabled():
+        return
+    this, last, _ = week_stats(guild, monday)
+    if not this:
+        return
+    stats = {}
+    for category in categories(this, last):
+        top = ranking(this, category, top_only=True)
+        if top:
+            # The embed's text uses Discord markdown; the model gets it plain
+            stats[category.key] = {
+                "title": category.title.split(" ", 1)[1],
+                "top": [f"{_display_name(guild, uid)}: {text.replace('**', '')}" for uid, text in top],
+            }
+    captions = await roaster.leaderboard_captions(stats)
+    if captions:
+        save_leaderboard_captions(str(guild.id), monday, captions)
+        print(f"AI captions written for {guild.name}: {len(captions)} of {len(stats)}", flush=True)
+
+
 # Posts last week's leaderboard once the server's week has rolled over to Monday.
 async def _post_if_due(guild: discord.Guild) -> None:
     settings = get_guild_settings(str(guild.id))
@@ -310,6 +353,7 @@ async def _post_if_due(guild: discord.Guild) -> None:
         return  # first check for this server: its first board is posted when the week in progress ends
 
     finished = current - timedelta(days=7)
+    await _write_captions(guild, finished)
     result = build_leaderboard(guild, finished)
     if result is None:
         print(f"Weekly leaderboard in {guild.name}: skipped, nobody played", flush=True)
@@ -406,3 +450,71 @@ def register_leaderboard(roast: app_commands.Group) -> None:
             key=lambda tz: (not tz.lower().startswith(query), tz),
         )
         return [app_commands.Choice(name=tz, value=tz) for tz in matches[:25]]
+
+
+ROAST_ME_COOLDOWN = timedelta(minutes=10)
+# Used when there's no AI key, the budget's gone, or the model call fails
+CANNED_ROASTS = [
+    "{hours} this week. Your chair filed a complaint.",
+    "{hours} of gaming and somehow nothing to show for it.",
+    "{hours} this week. Imagine putting that into literally anything else.",
+]
+NOTHING_PLAYED = [
+    "Nothing played this week. Either you touched grass or you're hiding something.",
+    "Zero hours tracked. Suspiciously clean record.",
+]
+_roast_me_used: dict[int, datetime] = {}
+
+
+# This week's stats for one player as plain lines for the roast prompt, or [] if they haven't played.
+def _roast_stats(this: PlayerWeek | None, last: dict[str, PlayerWeek] | None, uid: str) -> list[str]:
+    if this is None:
+        return []
+    top_games = sorted(this.by_game.items(), key=lambda g: g[1], reverse=True)[:3]
+    lines = [
+        f"Played {_hours(this.played)} so far this week",
+        "Most played: " + ", ".join(f"{game} ({_hours(t)})" for game, t in top_games),
+        f"Launched a game {this.launches} times",
+    ]
+    if this.longest_game:
+        lines.append(f"Longest session: {_hours(this.longest)} of {this.longest_game}")
+    if this.night:
+        lines.append(f"Played {_hours(this.night)} between midnight and 6am")
+    if last is not None:
+        lines.append(f"Last week: {_hours(last[uid].played) if uid in last else '0m'}")
+    return lines
+
+
+def register_roast_me(roast: app_commands.Group) -> None:
+    @roast.command(name="me", description="Get roasted for your gaming this week")
+    async def roast_me(interaction: discord.Interaction) -> None:
+        if interaction.guild is None:
+            await interaction.response.send_message("This command only works in a server I've been added to.", ephemeral=True)
+            return
+        uid = str(interaction.user.id)
+        if not is_user_opted_in(uid):
+            await interaction.response.send_message("You're not opted in. Run `/roast toggle` first.", ephemeral=True)
+            return
+        now = datetime.now(timezone.utc)
+        used = _roast_me_used.get(interaction.user.id)
+        if used is not None and now - used < ROAST_ME_COOLDOWN:
+            wait = ROAST_ME_COOLDOWN - (now - used)
+            await interaction.response.send_message(
+                f"Still recovering from the last one. Try again in {_hours(wait)}.", ephemeral=True
+            )
+            return
+        _roast_me_used[interaction.user.id] = now
+        await interaction.response.defer()
+
+        monday = week_monday(now, server_tz(get_guild_settings(str(interaction.guild_id))))
+        this, last, _ = week_stats(interaction.guild, monday, {uid})
+        stats = _roast_stats(this.get(uid), last, uid)
+        if not stats:
+            line = random.choice(NOTHING_PLAYED)
+        else:
+            line = await roaster.roast_player(interaction.user.display_name, stats)
+            if line is None:
+                line = random.choice(CANNED_ROASTS).format(hours=_hours(this[uid].played))
+        await interaction.followup.send(
+            f"{interaction.user.mention} {line}", allowed_mentions=discord.AllowedMentions.none()
+        )

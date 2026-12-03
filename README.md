@@ -32,6 +32,7 @@ It uses the Steam accounts from `/steam link`, so there's no separate account to
 
 | Command | What it does |
 | --- | --- |
+| `/roast me` | Roasts you for your gaming this week, written by AI from your tracked stats (once every 10 minutes) |
 | `/roast wordle` | Roasts the players from a Wordle group result |
 | `/roast leaderboard show` | Shows this week's playtime standings, or last week's results |
 | `/roast leaderboard toggle` | (Admin) Turns the Monday leaderboard post on or off |
@@ -46,6 +47,19 @@ Every Monday at midnight, the bot posts the past week's playtime leaderboard for
 - biggest jump from last week
 
 The first page shows the top 3 for each stat, and a dropdown jumps to any stat's full ranking. League is tracked but left off the board for now, since Riot development API keys expire.
+
+#### AI roasts
+
+With an `ANTHROPIC_API_KEY` set, the roasts are written by Claude: Claude Opus writes a caption for each stat on the Monday post (one call per server per week, saved so the board keeps them), and Claude Haiku writes `/roast me`. Without a key, over the monthly budget, or if a call fails, the bot uses its built-in lines instead. To write them, the bot sends Anthropic the players' Discord display names and their playtime stats; nothing else.
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `ANTHROPIC_API_KEY` | (unset, AI roasts off) | Your key from the [Claude Console](https://platform.claude.com) |
+| `AI_MONTHLY_BUDGET` | `5` | US dollars the bot may spend per month before it switches to built-in lines |
+| `LEADERBOARD_ROAST_MODEL` | `claude-opus-5-5` | Model for the weekly captions |
+| `ROAST_MODEL` | `claude-haiku-5-5` | Model for `/roast me` |
+
+Spending is tracked per model and month in the `ai_usage` table.
 
 ### Game activity pings and Steam
 
@@ -85,6 +99,7 @@ In allowed channels and for opted-in users, the bot:
 - **Steam Web API** for linked accounts and playtime
 - **[Deadlock API](https://deadlock-api.com)** (community-run) for Deadlock ranks
 - **PostgreSQL** on [Neon](https://neon.com), accessed with psycopg
+- **Claude API** through the [Anthropic Python SDK](https://github.com/anthropics/anthropic-sdk-python) for AI-written roasts
 - **Pillow** for the generated mastery banners
 - **asyncio** for concurrent API calls and background tasks (live-game polling, playtime tracking, the weekly leaderboard)
 
@@ -107,7 +122,8 @@ bot/
   steam.py          Steam Web API calls
   activities.py     which games trigger pings, per server
   playtime.py       game session and playtime tracking
-  leaderboard.py    weekly playtime leaderboard and its scheduled post
+  leaderboard.py    weekly playtime leaderboard, its scheduled post, and /roast me
+  roaster.py        AI-written roasts through the Claude API, with a monthly budget
   deadlock.py       Deadlock match updates from Mod Manager presence
   deadlock_api.py   Deadlock API calls for ranks
   triggers.py       trigger-word replies
@@ -127,6 +143,7 @@ bot/
    RIOT_API_KEY=your-riot-api-key
    STEAM_API_KEY=your-steam-api-key
    DATABASE_URL=postgresql://user:password@host/dbname
+   ANTHROPIC_API_KEY=your-anthropic-api-key   # optional, turns on AI roasts
    ```
 
 5. Install dependencies and start the bot. Tables are created automatically on first run.

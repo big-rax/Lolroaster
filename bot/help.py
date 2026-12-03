@@ -52,6 +52,7 @@ HELP_PAGES: dict[str, dict] = {
         "title": "Roasts (/roast)",
         "intro": "The fun part.",
         "items": [
+            ("/roast me", "Get roasted for your gaming this week (once every 10 minutes)", False),
             ("/roast wordle", "Roast everyone from a Wordle group result", False),
             ("/roast leaderboard show", "This week's playtime standings, or last week's results", False),
             ("/roast leaderboard toggle", "Turn the Monday leaderboard post on or off", True),
