@@ -119,6 +119,15 @@ def init_db() -> None:
             PRIMARY KEY (month, model)
         )
     """)
+    # /roast me: how many times each person has used it (picks the next angle) and their last roast
+    # (so the next one doesn't repeat it). One row per person, overwritten each time.
+    _execute("""
+        CREATE TABLE IF NOT EXISTS roast_me_history (
+            discord_id TEXT PRIMARY KEY,
+            uses INTEGER NOT NULL DEFAULT 0,
+            last_roast TEXT
+        )
+    """)
     # AI captions written for a posted weekly leaderboard, so page flips and later views show the same ones
     _execute("""
         CREATE TABLE IF NOT EXISTS leaderboard_captions (
@@ -401,3 +410,14 @@ def get_leaderboard_captions(guild_id: str, week_start: date) -> dict[str, str]:
         (guild_id, week_start),
     ).fetchall()
     return dict(rows)
+
+# (times used, last roast) for /roast me, or (0, None) for someone who's never used it
+def get_roast_history(discord_id: str) -> tuple[int, str | None]:
+    row = _execute("SELECT uses, last_roast FROM roast_me_history WHERE discord_id = %s", (discord_id,)).fetchone()
+    return (row[0], row[1]) if row else (0, None)
+
+def save_roast(discord_id: str, roast: str) -> None:
+    _execute("""
+        INSERT INTO roast_me_history (discord_id, uses, last_roast) VALUES (%s, 1, %s)
+        ON CONFLICT (discord_id) DO UPDATE SET uses = roast_me_history.uses + 1, last_roast = excluded.last_roast
+    """, (discord_id, roast))

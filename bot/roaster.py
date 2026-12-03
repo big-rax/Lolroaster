@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 from datetime import date, datetime, timezone
 
 from . import config  # noqa: F401 (loads .env before the settings below are read)
@@ -20,6 +21,10 @@ MONTHLY_BUDGET = float(os.getenv("AI_MONTHLY_BUDGET", "5"))  # US dollars across
 PRICES = {"claude-opus-5-5": (4.0, 20.0), "claude-haiku-5-5": (0.10, 0.50)}
 MAX_CAPTION = 150  # leaderboard captions sit under a field, so they stay short
 MAX_ROAST = 300  # /roast me is its own message
+# A trailing "Count: about 45 words..." or "(34 words)" note
+WORD_COUNT_NOTE = re.compile(
+    r"\s*(\(?\b(word\s+)?count\s*:.*|\(\s*(about\s+)?\d+\s*words?[^)]*\))\s*$", re.IGNORECASE
+)
 
 SYSTEM = (
     "You write short roasts for a Discord bot that a group of friends added to their own server. "
@@ -57,6 +62,8 @@ def _clean(text: object, limit: int = MAX_CAPTION) -> str | None:
     if not isinstance(text, str):
         return None
     text = " ".join(text.split()).strip().strip('"')
+    # Models sometimes tack on a note counting their own words; that isn't part of the roast
+    text = WORD_COUNT_NOTE.sub("", text).strip()
     if not text:
         return None
     if len(text) > limit:
@@ -145,6 +152,19 @@ async def leaderboard_captions(stats: dict[str, dict]) -> dict[str, str]:
 
 
 # A roast of one player from their stats (plain text lines). Returns None to use a canned line.
-async def roast_player(name: str, stats: list[str]) -> str | None:
-    prompt = f"Roast {name} based on their gaming this week, in one or two sentences under 40 words total:\n" + "\n".join(f"- {s}" for s in stats)
-    return _clean(await _ask(ROAST_MODEL, prompt, max_tokens=300, timeout=20.0), MAX_ROAST)
+# focus and voice vary the angle between calls; avoid holds recent roasts it shouldn't echo.
+async def roast_player(
+    name: str, stats: list[str], focus: str, voice: str, avoid: list[str] = ()
+) -> str | None:
+    prompt = (
+        f"Roast {name} based on their gaming this week, in one or two short sentences "
+        "that fit in a Discord message without scrolling (aim for about 30 words; don't mention the length). "
+        f"Focus on {focus}, and write it in the voice of {voice}.\n\nTheir stats:\n"
+        + "\n".join(f"- {s}" for s in stats)
+    )
+    if avoid:
+        prompt += (
+            "\n\nThese roasts were already used here. Don't reuse their jokes, comparisons, wording or structure:\n"
+            + "\n".join(f"- {a}" for a in avoid)
+        )
+    return _clean(await _ask(ROAST_MODEL, prompt, max_tokens=1000, timeout=20.0), MAX_ROAST)

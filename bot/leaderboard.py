@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import random
+from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, Callable
 from datetime import date, datetime, time, timedelta, timezone
@@ -15,7 +16,7 @@ from .events import find_announce_channel
 from . import roaster
 from .store import (
     get_guild_settings, get_leaderboard_captions, get_opted_in_ids, get_recording_start, get_sessions_between,
-    is_user_opted_in, save_leaderboard_captions, set_leaderboard_enabled, set_leaderboard_last_week,
+    get_roast_history, is_user_opted_in, save_leaderboard_captions, save_roast, set_leaderboard_enabled, set_leaderboard_last_week,
     set_leaderboard_tz,
 )
 
@@ -464,6 +465,38 @@ NOTHING_PLAYED = [
     "Zero hours tracked. Suspiciously clean record.",
 ]
 _roast_me_used: dict[int, datetime] = {}
+# Voices for /roast me. Seven, a prime, so cycling voices and focuses together takes a long time to repeat.
+VOICES = [
+    "a sports commentator calling the play-by-play",
+    "a disappointed parent",
+    "a nature documentary narrator",
+    "an overly supportive hype man who roasts them by accident",
+    "a dramatic movie trailer narrator",
+    "a deadpan customer service rep",
+    "a fortune teller reading their future",
+]
+RECENT_PER_SERVER = 5
+# Each server's last few roasts, so people with similar stats don't get the same jokes. Resets on restart.
+_recent_roasts: dict[int, deque[str]] = {}
+
+
+# What a roast can focus on, limited to stats this player actually has
+def _roast_focuses(player: PlayerWeek, last: dict[str, PlayerWeek] | None) -> list[str]:
+    focuses = ["their total hours", "the game they play most", "how many times they launched games"]
+    if player.longest_game:
+        focuses.append("their longest session")
+    if player.night:
+        focuses.append("their late-night gaming")
+    if last is not None:
+        focuses.append("how this week compares to last week")
+    return focuses
+
+
+# The focus and voice for someone's nth roast. Steps through both lists, starting at a different point
+# for each person, so nobody gets the same angle twice in a row and two people rarely line up.
+def _roast_angle(uid: str, uses: int, focuses: list[str]) -> tuple[str, str]:
+    offset = int(uid) % 97
+    return focuses[(offset + uses) % len(focuses)], VOICES[(offset * 3 + uses) % len(VOICES)]
 
 
 # This week's stats for one player as plain lines for the roast prompt, or [] if they haven't played.
@@ -509,12 +542,19 @@ def register_roast_me(roast: app_commands.Group) -> None:
         monday = week_monday(now, server_tz(get_guild_settings(str(interaction.guild_id))))
         this, last, _ = week_stats(interaction.guild, monday, {uid})
         stats = _roast_stats(this.get(uid), last, uid)
+        recent = _recent_roasts.setdefault(interaction.guild.id, deque(maxlen=RECENT_PER_SERVER))
         if not stats:
             line = random.choice(NOTHING_PLAYED)
         else:
-            line = await roaster.roast_player(interaction.user.display_name, stats)
+            uses, last_roast = get_roast_history(uid)
+            focus, voice = _roast_angle(uid, uses, _roast_focuses(this[uid], last))
+            avoid = list(recent) + ([last_roast] if last_roast and last_roast not in recent else [])
+            line = await roaster.roast_player(interaction.user.display_name, stats, focus, voice, avoid)
             if line is None:
                 line = random.choice(CANNED_ROASTS).format(hours=_hours(this[uid].played))
+            else:
+                recent.append(line)
+                save_roast(uid, line)
         await interaction.followup.send(
             f"{interaction.user.mention} {line}", allowed_mentions=discord.AllowedMentions.none()
         )
