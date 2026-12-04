@@ -138,6 +138,19 @@ def init_db() -> None:
             PRIMARY KEY (guild_id, week_start, category)
         )
     """)
+    # AI captions for a server's "this week so far" board, with the #1 player each one was written about.
+    # Rewritten when the day changes or a #1 changes (see leaderboard.py). Only the latest set is kept.
+    _execute("""
+        CREATE TABLE IF NOT EXISTS leaderboard_sofar_captions (
+            guild_id TEXT NOT NULL,
+            week_start DATE NOT NULL,
+            category TEXT NOT NULL,
+            caption TEXT NOT NULL,
+            leader TEXT NOT NULL,
+            written_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+            PRIMARY KEY (guild_id, week_start, category)
+        )
+    """)
 
 # Saves a server's bot settings. mode is ignored by the bot while enabled is False.
 def set_guild_settings(guild_id: str, enabled: bool, mode: str = "specific") -> None:
@@ -410,6 +423,27 @@ def get_leaderboard_captions(guild_id: str, week_start: date) -> dict[str, str]:
         (guild_id, week_start),
     ).fetchall()
     return dict(rows)
+
+# Saves a server's so-far captions for this week and drops its older weeks
+# Replaces a server's so-far captions. leaders maps each category to the #1 player's Discord ID.
+def save_sofar_captions(guild_id: str, week_start: date, captions: dict[str, str], leaders: dict[str, str]) -> None:
+    _execute("DELETE FROM leaderboard_sofar_captions WHERE guild_id = %s", (guild_id,))
+    for category, caption in captions.items():
+        _execute("""
+            INSERT INTO leaderboard_sofar_captions (guild_id, week_start, category, caption, leader)
+            VALUES (%s, %s, %s, %s, %s)
+        """, (guild_id, week_start, category, caption, leaders[category]))
+
+# This week's so-far captions as ({category: caption}, {category: #1's Discord ID}, when written),
+# or ({}, {}, None) if there are none for this week
+def get_sofar_captions(guild_id: str, week_start: date) -> tuple[dict[str, str], dict[str, str], datetime | None]:
+    rows = _execute("""
+        SELECT category, caption, leader, written_at FROM leaderboard_sofar_captions
+        WHERE guild_id = %s AND week_start = %s
+    """, (guild_id, week_start)).fetchall()
+    if not rows:
+        return {}, {}, None
+    return {r[0]: r[1] for r in rows}, {r[0]: r[2] for r in rows}, min(r[3] for r in rows)
 
 # (times used, last roast) for /roast me, or (0, None) for someone who's never used it
 def get_roast_history(discord_id: str) -> tuple[int, str | None]:

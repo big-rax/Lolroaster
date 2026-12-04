@@ -16,8 +16,8 @@ from .events import find_announce_channel
 from . import roaster
 from .store import (
     get_guild_settings, get_leaderboard_captions, get_opted_in_ids, get_recording_start, get_sessions_between,
-    get_roast_history, is_user_opted_in, save_leaderboard_captions, save_roast, set_leaderboard_enabled, set_leaderboard_last_week,
-    set_leaderboard_tz,
+    get_roast_history, get_sofar_captions, is_user_opted_in, save_leaderboard_captions, save_roast,
+    save_sofar_captions, set_leaderboard_enabled, set_leaderboard_last_week, set_leaderboard_tz,
 )
 
 DEFAULT_TZ = "America/Los_Angeles"
@@ -248,11 +248,20 @@ def build_leaderboard(
     title = "📊 This week so far" if so_far else "📊 Weekly leaderboard"
     if page == 0:
         embed = discord.Embed(title=title, description=dates, color=discord.Color.gold())
-        ai_captions = {} if so_far else get_leaderboard_captions(str(guild.id), monday)
+        if so_far:
+            ai_captions, caption_leaders, written_at = get_sofar_captions(str(guild.id), monday)
+        else:
+            ai_captions, caption_leaders, written_at = get_leaderboard_captions(str(guild.id), monday), {}, None
+        shown = 0
         for category in stats:
             entries = ranking(this, category, top_only=True)
             lines = [f"{_place(i)} <@{uid}> {text}" for i, (uid, text) in enumerate(entries)]
-            if not so_far:
+            if so_far:
+                # Only AI captions here, and only while the player they roast is still #1
+                if category.key in ai_captions and caption_leaders.get(category.key) == entries[0][0]:
+                    lines.append(f"-# {ai_captions[category.key]}")
+                    shown += 1
+            else:
                 # AI-written when the post got them, otherwise canned. Canned ones are seeded by week
                 # so the caption stays the same when flipping back to this page.
                 caption = ai_captions.get(category.key) or random.Random(f"{monday}{category.key}").choice(
@@ -268,7 +277,12 @@ def build_leaderboard(
             title=f"{title}: {category.title}", description=f"{dates}\n\n" + "\n".join(lines),
             color=discord.Color.gold(),
         )
-    embed.set_footer(text="Only opted-in players are ranked. 🚧 League of Legends is WIP and not counted yet")
+    footer = "Only opted-in players are ranked. 🚧 League of Legends is WIP and not counted yet"
+    if page == 0 and so_far and shown and written_at is not None:
+        local = written_at.astimezone(tz)
+        clock = local.strftime("%I:%M %p").lstrip("0")
+        footer += f"\nCaptions from {local:%a} {clock}. They refresh daily, and when a #1 changes"
+    embed.set_footer(text=footer)
     return embed, pages
 
 
@@ -318,7 +332,7 @@ def leaderboard_view(monday: date, so_far: bool, page: int, pages: list[str]) ->
 
 # Has the AI write the overview captions for a finished week and saves them. Any failure leaves the
 # canned captions in place.
-async def _write_captions(guild: discord.Guild, monday: date) -> None:
+async def _write_captions(guild: discord.Guild, monday: date, so_far: bool = False) -> None:
     if not roaster.enabled():
         return
     this, last, _ = week_stats(guild, monday)
@@ -333,10 +347,67 @@ async def _write_captions(guild: discord.Guild, monday: date) -> None:
                 "title": category.title.split(" ", 1)[1],
                 "top": [f"{_display_name(guild, uid)}: {text.replace('**', '')}" for uid, text in top],
             }
-    captions = await roaster.leaderboard_captions(stats)
-    if captions:
+    captions = await roaster.leaderboard_captions(stats, so_far)
+    if not captions:
+        return
+    if so_far:
+        save_sofar_captions(str(guild.id), monday, captions, _leaders(this, last))
+    else:
         save_leaderboard_captions(str(guild.id), monday, captions)
-        print(f"AI captions written for {guild.name}: {len(captions)} of {len(stats)}", flush=True)
+    which = "so-far " if so_far else ""
+    print(f"AI {which}captions written for {guild.name}: {len(captions)} of {len(stats)}", flush=True)
+
+
+# The #1 player's Discord ID in each stat that has one
+def _leaders(this: dict[str, PlayerWeek], last: dict[str, PlayerWeek] | None) -> dict[str, str]:
+    leaders = {}
+    for category in categories(this, last):
+        top = ranking(this, category, top_only=True)
+        if top:
+            leaders[category.key] = top[0][0]
+    return leaders
+
+
+# So-far captions are rewritten when they're from an earlier day, or when a #1 has changed and they're at
+# least this old. In between, a caption whose #1 got overtaken is hidden (see build_leaderboard).
+SOFAR_REFRESH_GAP = timedelta(hours=3)
+# After a failed AI call, wait this long before trying again, so an outage doesn't mean a call per view
+SOFAR_RETRY_GAP = timedelta(minutes=10)
+# One lock per server, so two people opening the so-far board at once don't both call the AI
+_sofar_locks: dict[int, asyncio.Lock] = {}
+_sofar_attempts: dict[int, datetime] = {}
+
+
+def _sofar_due(
+    captions: dict[str, str], saved_leaders: dict[str, str], written_at: datetime | None,
+    leaders: dict[str, str], tz: ZoneInfo, now: datetime,
+) -> bool:
+    if not captions or written_at is None:
+        return True
+    if written_at.astimezone(tz).date() != now.astimezone(tz).date():
+        return True  # a new day
+    return saved_leaders != leaders and now - written_at >= SOFAR_REFRESH_GAP
+
+
+# Writes or refreshes this week's so-far captions if they're due. Otherwise the saved ones are reused.
+async def _ensure_sofar_captions(guild: discord.Guild, monday: date) -> None:
+    if not roaster.enabled():
+        return
+    async with _sofar_locks.setdefault(guild.id, asyncio.Lock()):
+        now = datetime.now(timezone.utc)
+        attempted = _sofar_attempts.get(guild.id)
+        if attempted is not None and now - attempted < SOFAR_RETRY_GAP:
+            return
+        this, last, tz = week_stats(guild, monday)
+        if not this:
+            return
+        captions, saved_leaders, written_at = get_sofar_captions(str(guild.id), monday)
+        if not _sofar_due(captions, saved_leaders, written_at, _leaders(this, last), tz, now):
+            return
+        _sofar_attempts[guild.id] = now
+        await _write_captions(guild, monday, so_far=True)
+        if get_sofar_captions(str(guild.id), monday)[2] != written_at:
+            _sofar_attempts.pop(guild.id, None)  # it worked, so no wait before the next refresh
 
 
 # Posts last week's leaderboard once the server's week has rolled over to Monday.
@@ -407,7 +478,9 @@ def register_leaderboard(roast: app_commands.Group) -> None:
         settings = get_guild_settings(str(interaction.guild_id))
         monday = week_monday(datetime.now(timezone.utc), server_tz(settings))
         if week == "last":
-            monday -= timedelta(days=7)
+            monday -= timedelta(days=7)  # reuses the Monday post's captions; no AI call
+        else:
+            await _ensure_sofar_captions(interaction.guild, monday)
         result = build_leaderboard(interaction.guild, monday, so_far=week == "this")
         if result is None:
             await interaction.followup.send("Nobody opted in has played anything that counts yet. Suspicious.")

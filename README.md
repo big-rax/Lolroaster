@@ -50,7 +50,7 @@ The first page shows the top 3 for each stat, and a dropdown jumps to any stat's
 
 #### AI roasts
 
-With an `ANTHROPIC_API_KEY` set, the roasts are written by Claude: Claude Opus writes a caption for each stat on the Monday post (one call per server per week, saved so the board keeps them), and Claude Haiku writes `/roast me`. Without a key, over the monthly budget, or if a call fails, the bot uses its built-in lines instead. To write them, the bot sends Anthropic the players' Discord display names and their playtime stats; nothing else.
+With an `ANTHROPIC_API_KEY` set, the roasts are written by Claude: Claude Opus writes a caption for each stat on the Monday post (one call per server per week, saved so the board and `/roast leaderboard show` last week reuse them). Opus also writes captions for this week so far when someone opens it. They refresh once a day, and when the #1 in a stat changes (at most every 3 hours). Until then, a caption about someone who got overtaken is hidden. Claude Haiku writes `/roast me`. Every other view reuses saved captions, so it costs nothing extra. Without a key, over the monthly budget, or if a call fails, the bot uses its built-in lines instead. To write them, the bot sends Anthropic the players' Discord display names and their playtime stats; nothing else.
 
 | Variable | Default | What it does |
 | --- | --- | --- |

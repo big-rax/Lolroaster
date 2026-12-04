@@ -115,17 +115,22 @@ async def _ask(model: str, prompt: str, max_tokens: int, timeout: float, schema:
     return next((block.text for block in response.content if block.type == "text"), None)
 
 
-# Captions for a finished weekly leaderboard, one per stat. stats maps each category key to
-# {"title": ..., "top": ["Name: value", ...]}. Returns {key: caption} for the ones that came back, or {}.
-async def leaderboard_captions(stats: dict[str, dict]) -> dict[str, str]:
+# Captions for a weekly leaderboard, one per stat: the finished week, or with so_far, the week in
+# progress. stats maps each category key to {"title": ..., "top": ["Name: value", ...]}.
+# Returns {key: caption} for the ones that came back, or {}.
+async def leaderboard_captions(stats: dict[str, dict], so_far: bool = False) -> dict[str, str]:
     if not stats:
         return {}
     lines = []
     for key, stat in stats.items():
         lines.append(f"[{key}] {stat['title']}")
         lines.extend(f"  {i + 1}. {entry}" for i, entry in enumerate(stat["top"]))
+    which = (
+        "this week's playtime leaderboard so far (the week isn't over yet)" if so_far
+        else "last week's playtime leaderboard"
+    )
     prompt = (
-        "Here is last week's playtime leaderboard for a friend group. For each stat, write one caption "
+        f"Here is {which} for a friend group. For each stat, write one caption "
         "roasting whoever came first, using their name and the numbers. Each caption is one sentence under 20 words, and each one is different.\n\n"
         + "\n".join(lines)
     )
