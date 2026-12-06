@@ -355,13 +355,15 @@ def board_picture(guild: discord.Guild, board: Board) -> leaderboard_image.Pictu
         title = _board_title(board)
         sections = [leaderboard_image.Section(plain(s.category.title), rows(s.entries), s.caption)
                     for s in board.sections]
+        layout = "bands"
     else:
         section = board.sections[0]
         title = plain(section.category.title)
         subtitle = f"{_board_title(board)} · {subtitle}"
         sections = [leaderboard_image.Section("Everyone who played", rows(section.entries))]
+        layout = "list"
     footer = [f"{FOOTER}."] + ([f"{board.captions_note}."] if board.captions_note else [])
-    return leaderboard_image.Picture(title, subtitle, sections, footer)
+    return leaderboard_image.Picture(title, subtitle, sections, footer, layout)
 
 
 # What to send for a board: the image, or the embed if drawing it failed. Pass to send() or edit_message().

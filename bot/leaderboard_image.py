@@ -16,6 +16,8 @@ from fontTools.ttLib import TTFont
 FONT = Path(__file__).resolve().parent / "assets" / "fonts" / "Fredoka.ttf"  # variable weight, 300 to 700
 SCALE = 2  # drawn at 2x so text stays sharp when Discord scales the image
 WIDTH = 800  # layout width in CSS pixels
+# The overview is drawn wide: Discord shrinks tall images to fit the chat, which made it tiny
+WIDE_WIDTH = 1180
 NAME_LIMIT = 18
 DETAIL_LIMIT = 28
 
@@ -49,6 +51,7 @@ CSS = f"""
 .value {{ font-weight: 600; font-size: 21px; }}
 .caption {{ font-size: 14px; color: {MUTED}; margin-top: 6px; }}
 .footer {{ font-size: 12px; color: {MUTED}; margin-top: 2px; }}
+.who {{ display: flex; flex-direction: column; flex-grow: 1; }}
 """
 
 
@@ -73,6 +76,7 @@ class Picture:
     subtitle: str
     sections: list[Section]
     footer: list[str]
+    layout: str = "list"  # list: cards stacked, for a full ranking; bands: one wide row per stat
 
 
 _renderer: pytakumi.Renderer | None = None
@@ -115,30 +119,79 @@ def player_name(display_name: str, username: str) -> str:
     return "Player"
 
 
-def render(picture: Picture) -> bytes:
-    e = lambda text: html.escape(drawable(text))  # noqa: E731
+def _e(text: str) -> str:
+    return html.escape(drawable(text))
+
+
+def _place(row: Row) -> str:
+    medal = row.place <= len(MEDALS)
+    colors = f"background-color:{MEDALS[row.place - 1]};color:{ON_MEDAL}" if medal else \
+        f"background-color:{CARD_EDGE};color:{TEXT}"
+    return f'<div class="place" style="{colors}">{row.place}</div>'
+
+
+def _footer(picture: Picture) -> str:
+    return "".join(f'<div class="footer">{_e(line)}</div>' for line in picture.footer)
+
+
+def _header(picture: Picture) -> str:
+    return f'<div class="title">{_e(picture.title)}</div><div class="subtitle">{_e(picture.subtitle)}</div>'
+
+
+# Cards stacked top to bottom, one row per player. Used for a stat's full ranking.
+def _list(picture: Picture) -> str:
     cards = []
     for section in picture.sections:
-        rows = []
-        for row in section.rows:
-            medal = row.place <= len(MEDALS)
-            colors = f"background-color:{MEDALS[row.place - 1]};color:{ON_MEDAL}" if medal else \
-                f"background-color:{CARD_EDGE};color:{TEXT}"
-            rows.append(
-                f'<div class="row"><div class="place" style="{colors}">{row.place}</div>'
-                f'<div class="name">{html.escape(row.name)}</div>'
-                f'<div class="detail">{e(shorten(row.detail, DETAIL_LIMIT))}</div>'
-                f'<div class="value">{e(row.value)}</div></div>'
-            )
-        caption = f'<div class="caption">{e(section.caption)}</div>' if section.caption else ""
+        rows = [
+            f'<div class="row">{_place(row)}<div class="name">{html.escape(row.name)}</div>'
+            f'<div class="detail">{_e(shorten(row.detail, DETAIL_LIMIT))}</div>'
+            f'<div class="value">{_e(row.value)}</div></div>'
+            for row in section.rows
+        ]
+        caption = f'<div class="caption">{_e(section.caption)}</div>' if section.caption else ""
         cards.append(
-            f'<div class="card"><div class="card-title">{e(section.title)}</div>{"".join(rows)}{caption}</div>'
+            f'<div class="card"><div class="card-title">{_e(section.title)}</div>{"".join(rows)}{caption}</div>'
         )
-    footer = "".join(f'<div class="footer">{e(line)}</div>' for line in picture.footer)
-    doc = (
-        f'<div class="root"><div class="title">{e(picture.title)}</div>'
-        f'<div class="subtitle">{e(picture.subtitle)}</div>{"".join(cards)}{footer}</div>'
-    )
+    return f'<div class="root">{_header(picture)}{"".join(cards)}{_footer(picture)}</div>'
+
+
+BANDS_CSS = """
+.band { display: flex; flex-direction: row; align-items: center; padding: 12px 18px; margin-bottom: 10px; }
+.label { display: flex; flex-direction: column; width: 270px; margin-right: 18px; }
+.label .caption { margin-top: 4px; font-size: 13px; }
+.chips { display: flex; flex-grow: 1; gap: 12px; }
+.chip { display: flex; align-items: center; width: 33%; }
+.bname { font-size: 18px; line-height: 1.15; }
+.bline { display: flex; align-items: baseline; }
+.bvalue { font-weight: 600; font-size: 20px; margin-right: 8px; }
+.bdetail { font-size: 13px; color: #C9A89A; }
+"""
+
+
+# One wide row per stat: its name and caption on the left, the top 3 side by side.
+def _bands(picture: Picture) -> str:
+    bands = []
+    for section in picture.sections:
+        chips = []
+        for row in section.rows:
+            detail = f'<div class="bdetail">{_e(shorten(row.detail, 20))}</div>' if row.detail else ""
+            chips.append(
+                f'<div class="chip">{_place(row)}<div class="who"><div class="bname">{html.escape(row.name)}</div>'
+                f'<div class="bline"><div class="bvalue">{_e(row.value)}</div>{detail}</div></div></div>'
+            )
+        caption = f'<div class="caption">{_e(section.caption)}</div>' if section.caption else ""
+        bands.append(
+            f'<div class="card band"><div class="label"><div class="card-title">{_e(section.title)}</div>'
+            f'{caption}</div><div class="chips">{"".join(chips)}</div></div>'
+        )
+    return f'<div class="root">{_header(picture)}{"".join(bands)}{_footer(picture)}</div>'
+
+
+LAYOUTS = {"list": (_list, WIDTH, ""), "bands": (_bands, WIDE_WIDTH, BANDS_CSS)}
+
+
+def render(picture: Picture) -> bytes:
+    build, width, css = LAYOUTS[picture.layout]
     return pytakumi.html_to_pic(
-        doc, width=WIDTH * SCALE, device_pixel_ratio=SCALE, css=CSS, renderer=_get_renderer(),
+        build(picture), width=width * SCALE, device_pixel_ratio=SCALE, css=CSS + css, renderer=_get_renderer(),
     )
