@@ -46,7 +46,9 @@ Every Monday at midnight, the bot posts the past week's playtime leaderboard for
 - night owl hours (midnight to 6am)
 - biggest jump from last week
 
-The first page shows the top 3 for each stat, and a dropdown jumps to any stat's full ranking. League is tracked but left off the board for now, since Riot development API keys expire.
+The board is posted as an image: the first page shows the top 3 for each stat, and a dropdown jumps to any stat's full ranking. If drawing the image fails, the bot sends the same board as an embed instead. League is tracked but left off the board for now, since Riot development API keys expire.
+
+To change the board's look without Discord or the database, run `python dev/preview_leaderboard.py`. It draws every page with made-up players into `dev/previews/`.
 
 #### AI roasts
 
@@ -100,6 +102,7 @@ In allowed channels and for opted-in users, the bot:
 - **[Deadlock API](https://deadlock-api.com)** (community-run) for Deadlock ranks
 - **PostgreSQL** on [Neon](https://neon.com), accessed with psycopg
 - **Claude API** through the [Anthropic Python SDK](https://github.com/anthropics/anthropic-sdk-python) for AI-written roasts
+- **[Takumi](https://github.com/kane50613/takumi)** through [pytakumi](https://pypi.org/project/pytakumi/) for the weekly leaderboard images (HTML and CSS drawn without a browser), in the [Fredoka](https://fonts.google.com/specimen/Fredoka) font
 - **Pillow** for the generated mastery banners
 - **asyncio** for concurrent API calls and background tasks (live-game polling, playtime tracking, the weekly leaderboard)
 
@@ -110,6 +113,8 @@ run_bot.py          entry point
 run_bot.sh          start script: picks the right Python, clears stale instances, shuts down cleanly
 Procfile            tells Heroku to run the bot as a worker
 test_db.py          smoke test for the database layer
+dev/                local design tools, left out of Heroku deploys
+  preview_leaderboard.py  draws the leaderboard images with made-up players
 bot/
   main.py           builds the Discord client and starts the bot
   config.py         loads environment variables and constants
@@ -123,6 +128,8 @@ bot/
   activities.py     which games trigger pings, per server
   playtime.py       game session and playtime tracking
   leaderboard.py    weekly playtime leaderboard, its scheduled post, and /roast me
+  leaderboard_image.py  draws the weekly leaderboard as an image
+  assets/fonts/     Fredoka font (SIL Open Font License) for the leaderboard image
   roaster.py        AI-written roasts through the Claude API, with a monthly budget
   deadlock.py       Deadlock match updates from Mod Manager presence
   deadlock_api.py   Deadlock API calls for ranks

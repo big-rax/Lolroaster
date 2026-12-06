@@ -6,3 +6,5 @@ pyke-lol==3.2.0
 psycopg[binary]==3.3.6
 tzdata
 anthropic==2.16.0
+pytakumi==0.1.5
+fonttools==4.69.1

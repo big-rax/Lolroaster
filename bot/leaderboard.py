@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import random
 from collections import deque
 from dataclasses import dataclass, field
@@ -13,7 +14,7 @@ from discord import app_commands
 
 from .activities import tracked_games
 from .events import find_announce_channel
-from . import roaster
+from . import leaderboard_image, roaster
 from .store import (
     get_guild_settings, get_leaderboard_captions, get_opted_in_ids, get_recording_start, get_sessions_between,
     get_roast_history, get_sofar_captions, is_user_opted_in, save_leaderboard_captions, save_roast,
@@ -141,7 +142,7 @@ def categories(this: dict[str, PlayerWeek], last: dict[str, PlayerWeek] | None) 
         ),
         Category(
             "launches", "🚀 Most launches", lambda uid: this[uid].launches,
-            lambda uid, v: f"**{v}** {'launch' if v == 1 else 'launches'}",
+            lambda uid, v: f"**{v}** {'time' if v == 1 else 'times'} launched",
         ),
         Category(
             "longest", "🪑 Longest session", lambda uid: this[uid].longest,
@@ -230,60 +231,158 @@ def _display_name(guild: discord.Guild, uid: str) -> str:
     return member.display_name if member else "someone"
 
 
+@dataclass
+class BoardSection:
+    category: Category
+    entries: list[tuple[str, str]]  # (discord_id, text) best first
+    caption: str | None = None
+
+
+# One page of the leaderboard, as data. It's drawn as an image (leaderboard_image.py), or as an embed
+# if drawing fails.
+@dataclass
+class Board:
+    monday: date
+    so_far: bool
+    page: int
+    pages: list[str]  # every page's title, for the dropdown
+    tz: ZoneInfo
+    sections: list[BoardSection]
+    captions_note: str | None = None
+
+
 # Page 0 is the overview (top 3 of every stat), then each stat gets a page ranking everyone who played.
-# Returns (embed, every page's title) for the week starting on `monday`, or None if no opted-in member
-# played anything. A page past the end shows the last page, since stats nobody scored in are left out.
-def build_leaderboard(
-    guild: discord.Guild, monday: date, so_far: bool = False, page: int = 0
-) -> tuple[discord.Embed, list[str]] | None:
+# Returns the board for the week starting on `monday`, or None if no opted-in member played anything.
+# A page past the end shows the last page, since stats nobody scored in are left out.
+def build_board(guild: discord.Guild, monday: date, so_far: bool = False, page: int = 0) -> Board | None:
     this, last, tz = week_stats(guild, monday)
     if not this:
         return None
     stats = [c for c in categories(this, last) if ranking(this, c, top_only=True)]
     pages = [OVERVIEW_TITLE] + [c.title for c in stats]
     page = max(0, min(page, len(pages) - 1))
-
-    sunday = monday + timedelta(days=6)
-    dates = f"{monday:%b} {monday.day} to {sunday:%b} {sunday.day} ({tz.key} time)"
-    title = "📊 This week so far" if so_far else "📊 Weekly leaderboard"
-    if page == 0:
-        embed = discord.Embed(title=title, description=dates, color=discord.Color.gold())
-        if so_far:
-            ai_captions, caption_leaders, written_at = get_sofar_captions(str(guild.id), monday)
-        else:
-            ai_captions, caption_leaders, written_at = get_leaderboard_captions(str(guild.id), monday), {}, None
-        shown = 0
-        for category in stats:
-            entries = ranking(this, category, top_only=True)
-            lines = [f"{_place(i)} <@{uid}> {text}" for i, (uid, text) in enumerate(entries)]
-            if so_far:
-                # Only AI captions here, and only while the player they roast is still #1
-                if category.key in ai_captions and caption_leaders.get(category.key) == entries[0][0]:
-                    lines.append(f"-# {ai_captions[category.key]}")
-                    shown += 1
-            else:
-                # AI-written when the post got them, otherwise canned. Canned ones are seeded by week
-                # so the caption stays the same when flipping back to this page.
-                caption = ai_captions.get(category.key) or random.Random(f"{monday}{category.key}").choice(
-                    CAPTIONS[category.key]
-                )
-                lines.append(f"-# {caption}")
-            embed.add_field(name=category.title, value="\n".join(lines), inline=False)
-    else:
-        # The description fits far more than a field, so a whole server's ranking goes there
+    board = Board(monday, so_far, page, pages, tz, [])
+    if page > 0:
         category = stats[page - 1]
-        lines = [f"{_place(i)} <@{uid}> {text}" for i, (uid, text) in enumerate(ranking(this, category))]
-        embed = discord.Embed(
-            title=f"{title}: {category.title}", description=f"{dates}\n\n" + "\n".join(lines),
-            color=discord.Color.gold(),
-        )
-    footer = "Only opted-in players are ranked. 🚧 League of Legends is WIP and not counted yet"
-    if page == 0 and so_far and shown and written_at is not None:
+        board.sections.append(BoardSection(category, ranking(this, category)))
+        return board
+
+    if so_far:
+        ai_captions, caption_leaders, written_at = get_sofar_captions(str(guild.id), monday)
+    else:
+        ai_captions, caption_leaders, written_at = get_leaderboard_captions(str(guild.id), monday), {}, None
+    for category in stats:
+        entries = ranking(this, category, top_only=True)
+        caption = None
+        if so_far:
+            # Only AI captions here, and only while the player they roast is still #1
+            if category.key in ai_captions and caption_leaders.get(category.key) == entries[0][0]:
+                caption = ai_captions[category.key]
+        else:
+            # AI-written when the post got them, otherwise canned. Canned ones are seeded by week
+            # so the caption stays the same when flipping back to this page.
+            caption = ai_captions.get(category.key) or random.Random(f"{monday}{category.key}").choice(
+                CAPTIONS[category.key]
+            )
+        board.sections.append(BoardSection(category, entries, caption))
+    if so_far and written_at is not None and any(s.caption for s in board.sections):
         local = written_at.astimezone(tz)
         clock = local.strftime("%I:%M %p").lstrip("0")
-        footer += f"\nCaptions from {local:%a} {clock}. They refresh daily, and when a #1 changes"
+        board.captions_note = f"Captions from {local:%a} {clock}. They refresh daily, and when a #1 changes"
+    return board
+
+
+FOOTER = "Only opted-in players are ranked. League of Legends is WIP and not counted yet"
+
+
+def _dates(board: Board) -> str:
+    sunday = board.monday + timedelta(days=6)
+    return f"{board.monday:%b} {board.monday.day} to {sunday:%b} {sunday.day}"
+
+
+def _board_title(board: Board) -> str:
+    return "This week so far" if board.so_far else "Weekly leaderboard"
+
+
+# The fallback look: the embed the board was before it became an image.
+def board_embed(board: Board) -> discord.Embed:
+    dates = f"{_dates(board)} ({board.tz.key} time)"
+    title = f"📊 {_board_title(board)}"
+    if board.page == 0:
+        embed = discord.Embed(title=title, description=dates, color=discord.Color.gold())
+        for section in board.sections:
+            lines = [f"{_place(i)} <@{uid}> {text}" for i, (uid, text) in enumerate(section.entries)]
+            if section.caption:
+                lines.append(f"-# {section.caption}")
+            embed.add_field(name=section.category.title, value="\n".join(lines), inline=False)
+    else:
+        # The description fits far more than a field, so a whole server's ranking goes there
+        section = board.sections[0]
+        lines = [f"{_place(i)} <@{uid}> {text}" for i, (uid, text) in enumerate(section.entries)]
+        embed = discord.Embed(
+            title=f"{title}: {section.category.title}", description=f"{dates}\n\n" + "\n".join(lines),
+            color=discord.Color.gold(),
+        )
+    footer = FOOTER.replace("League", "🚧 League")
+    if board.captions_note:
+        footer += f"\n{board.captions_note}"
     embed.set_footer(text=footer)
-    return embed, pages
+    return embed
+
+
+# "**14.2h** (mostly Deadlock)" -> ("14.2h", "mostly Deadlock")
+def _value_detail(text: str) -> tuple[str, str]:
+    value, _, detail = text.removeprefix("**").partition("**")
+    detail = detail.strip()
+    if detail.startswith("(") and detail.endswith(")"):
+        detail = detail[1:-1]
+    return value, detail
+
+
+def board_picture(guild: discord.Guild, board: Board) -> leaderboard_image.Picture:
+    def name(uid: str) -> str:
+        member = guild.get_member(int(uid))
+        return leaderboard_image.player_name(member.display_name, member.name) if member else "Someone"
+
+    def rows(entries):
+        return [leaderboard_image.Row(i + 1, name(uid), *_value_detail(text)) for i, (uid, text) in enumerate(entries)]
+
+    def plain(title: str) -> str:
+        return title.split(" ", 1)[1]  # drop the emoji; the image font doesn't draw them
+
+    subtitle = f"{_dates(board)} · {board.tz.key.replace('_', ' ')} time"
+    if board.page == 0:
+        title = _board_title(board)
+        sections = [leaderboard_image.Section(plain(s.category.title), rows(s.entries), s.caption)
+                    for s in board.sections]
+    else:
+        section = board.sections[0]
+        title = plain(section.category.title)
+        subtitle = f"{_board_title(board)} · {subtitle}"
+        sections = [leaderboard_image.Section("Everyone who played", rows(section.entries))]
+    footer = [f"{FOOTER}."] + ([f"{board.captions_note}."] if board.captions_note else [])
+    return leaderboard_image.Picture(title, subtitle, sections, footer)
+
+
+# What to send for a board: the image, or the embed if drawing it failed. Pass to send() or edit_message().
+def board_message(guild: discord.Guild, board: Board) -> dict[str, Any]:
+    view = leaderboard_view(board.monday, board.so_far, board.page, board.pages)
+    try:
+        png = leaderboard_image.render(board_picture(guild, board))
+    except Exception as e:
+        print(f"Leaderboard image failed in {guild.name}, sending the embed instead: {e!r}", flush=True)
+        return {"embed": board_embed(board), "attachments": [], "view": view}
+    file = discord.File(io.BytesIO(png), filename=f"leaderboard-{board.monday:%Y%m%d}-{board.page}.png")
+    return {"embed": None, "attachments": [file], "view": view}
+
+
+# send() takes files= rather than attachments=, and no embed=None
+def _for_send(message: dict[str, Any]) -> dict[str, Any]:
+    message = dict(message)
+    message["files"] = message.pop("attachments")
+    if message["embed"] is None:
+        del message["embed"]
+    return message
 
 
 # A dropdown of the leaderboard's pages, named after what each shows. The week and mode live in the
@@ -315,13 +414,11 @@ class LeaderboardPageSelect(
         if interaction.guild is None:
             return
         page = int(interaction.data["values"][0])
-        result = build_leaderboard(interaction.guild, self.monday, self.so_far, page)
-        if result is None:
+        board = build_board(interaction.guild, self.monday, self.so_far, page)
+        if board is None:
             await interaction.response.send_message("There's nothing on this leaderboard anymore.", ephemeral=True)
             return
-        embed, pages = result
-        page = max(0, min(page, len(pages) - 1))
-        await interaction.response.edit_message(embed=embed, view=leaderboard_view(self.monday, self.so_far, page, pages))
+        await interaction.response.edit_message(**board_message(interaction.guild, board))
 
 
 def leaderboard_view(monday: date, so_far: bool, page: int, pages: list[str]) -> discord.ui.View:
@@ -369,7 +466,7 @@ def _leaders(this: dict[str, PlayerWeek], last: dict[str, PlayerWeek] | None) ->
 
 
 # So-far captions are rewritten when they're from an earlier day, or when a #1 has changed and they're at
-# least this old. In between, a caption whose #1 got overtaken is hidden (see build_leaderboard).
+# least this old. In between, a caption whose #1 got overtaken is hidden (see build_board).
 SOFAR_REFRESH_GAP = timedelta(hours=3)
 # After a failed AI call, wait this long before trying again, so an outage doesn't mean a call per view
 SOFAR_RETRY_GAP = timedelta(minutes=10)
@@ -426,17 +523,16 @@ async def _post_if_due(guild: discord.Guild) -> None:
 
     finished = current - timedelta(days=7)
     await _write_captions(guild, finished)
-    result = build_leaderboard(guild, finished)
-    if result is None:
+    board = build_board(guild, finished)
+    if board is None:
         print(f"Weekly leaderboard in {guild.name}: skipped, nobody played", flush=True)
         return
-    embed, pages = result
     channel = find_announce_channel(guild)
     if channel is None:
         print(f"Weekly leaderboard in {guild.name}: skipped, no channel to post in", flush=True)
         return
     try:
-        await channel.send(embed=embed, view=leaderboard_view(finished, False, 0, pages))
+        await channel.send(**_for_send(board_message(guild, board)))
         print(f"Weekly leaderboard posted in {guild.name}", flush=True)
     except (discord.Forbidden, discord.HTTPException) as e:
         print(f"Couldn't post weekly leaderboard in {guild.name}: {e}", flush=True)
@@ -481,12 +577,11 @@ def register_leaderboard(roast: app_commands.Group) -> None:
             monday -= timedelta(days=7)  # reuses the Monday post's captions; no AI call
         else:
             await _ensure_sofar_captions(interaction.guild, monday)
-        result = build_leaderboard(interaction.guild, monday, so_far=week == "this")
-        if result is None:
+        board = build_board(interaction.guild, monday, so_far=week == "this")
+        if board is None:
             await interaction.followup.send("Nobody opted in has played anything that counts yet. Suspicious.")
             return
-        embed, pages = result
-        await interaction.followup.send(embed=embed, view=leaderboard_view(monday, week == "this", 0, pages))
+        await interaction.followup.send(**_for_send(board_message(interaction.guild, board)))
 
     @leaderboard.command(name="toggle", description="(Admin) Turn the weekly leaderboard post on or off")
     async def toggle(interaction: discord.Interaction) -> None:

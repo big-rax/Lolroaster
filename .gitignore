@@ -5,3 +5,4 @@ riot_links.db
 node_modules/
 .venv/
 .DS_Store
+dev/previews/
