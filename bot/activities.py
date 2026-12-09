@@ -12,6 +12,8 @@ DETECTABLE_URL = "https://discord.com/api/v10/applications/detectable"
 DETECTABLE_REFRESH = 24 * 60 * 60  # seconds
 # lowercased name or alias -> Discord's canonical name. Empty until the first download succeeds.
 _known_games: dict[str, str] = {}
+# lowercased canonical name -> the game's icon on Discord's CDN, for game pings
+_game_icons: dict[str, str] = {}
 # guild_id -> {lowercased name: name} of activities members have shown since the bot started.
 # Covers apps Discord can't detect itself, like editors that report presence through a plugin.
 _seen: dict[int, dict[str, str]] = {}
@@ -101,15 +103,19 @@ async def refresh_known_games() -> None:
         async with session.get(DETECTABLE_URL) as resp:
             resp.raise_for_status()
             apps = await resp.json()
-    known = {}
+    known, icons = {}, {}
     for app in apps:
         name = app.get("name")
         if not name:
             continue
         for alias in [name, *(app.get("aliases") or [])]:
             known.setdefault(alias.lower(), name)
+        if app.get("icon_hash") and app.get("id"):
+            icons.setdefault(name.lower(), f"https://cdn.discordapp.com/app-icons/{app['id']}/{app['icon_hash']}.png?size=64")
     _known_games.clear()
     _known_games.update(known)
+    _game_icons.clear()
+    _game_icons.update(icons)
     print(f"Loaded {len(known)} detectable game names from Discord", flush=True)
 
 
@@ -160,3 +166,9 @@ def suggest_game_names(guild: discord.Guild, current: str, exclude: set[str], li
         )
         suggestions += matches[:limit - len(suggestions)]
     return suggestions
+
+
+# The game's icon from Discord's game list, or None for apps Discord doesn't know (like Neovim).
+def game_icon(name: str) -> str | None:
+    key = name.lower()
+    return _game_icons.get(key) or _game_icons.get(_known_games.get(key, "").lower())

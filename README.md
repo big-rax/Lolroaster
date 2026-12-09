@@ -46,7 +46,7 @@ Every Monday at midnight, the bot posts the past week's playtime leaderboard for
 - night owl hours (midnight to 6am)
 - biggest jump from last week
 
-The board is posted as an image: the first page shows the top 3 for each stat, and a dropdown jumps to any stat's full ranking. If drawing the image fails, the bot sends the same board as an embed instead. League is tracked but left off the board for now, since Riot development API keys expire.
+The board is posted as an image: the first page shows the top 3 for each stat, with the captions as text above it, and a dropdown jumps to any stat's full ranking. The first page is drawn at 550×350, the largest size Discord shows an image in chat without shrinking it. If drawing the image fails, the bot sends the same board as an embed instead. League is tracked but left off the board for now, since Riot development API keys expire.
 
 To change the board's look without Discord or the database, run `python dev/preview_leaderboard.py`. It draws every page with made-up players into `dev/previews/`.
 
@@ -162,6 +162,17 @@ bot/
    ```
 
 Riot lookups use the NA region.
+
+### A separate test bot
+
+To try changes in Discord without touching the live bot, run a second bot locally with its own settings file:
+
+1. Create a second application in the Discord Developer Portal (e.g. "Lolroaster Dev"), turn on the same three intents, and invite it to a private test server.
+2. Create a branch of your database (in Neon: **Branches → Create branch**), so testing never writes to the live bot's data.
+3. Copy `.env.dev.example` to `.env.dev` and fill in the test bot's token and the branch's connection string. `.env.dev` is git-ignored.
+4. Start it with `ENV_FILE=.env.dev ./run_bot.sh` (Git Bash), or in PowerShell: `$env:ENV_FILE=".env.dev"; python run_bot.py`.
+
+Only the file in `ENV_FILE` is read, so settings it leaves out stay off. Without `ANTHROPIC_API_KEY`, the test bot uses the built-in roast lines and costs nothing.
 
 ## Hosting on Heroku
 

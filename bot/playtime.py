@@ -92,9 +92,9 @@ async def _steam_hours(discord_id: int, game_name: str) -> tuple[float, float] |
     return game["two_weeks"] / 60, game["forever"] / 60
 
 
-# Adds a remark to a start-of-game ping based on how much they've played it lately.
+# The remark under a start-of-game ping, based on how much they've played it lately, or None.
 # Prefers Steam (complete, but per 2 weeks) and falls back to sessions the bot recorded (past 7 days).
-async def playtime_message(member: discord.Member, game_name: str, message: str) -> str:
+async def playtime_remark(member: discord.Member, game_name: str) -> str | None:
     steam = await _steam_hours(member.id, game_name)
     if steam is not None:
         hours, forever = steam
@@ -111,9 +111,9 @@ async def playtime_message(member: discord.Member, game_name: str, message: str)
         known_break = hours == 0 and recording_start is not None and recording_start <= week_ago
 
     if known_break:
-        return f"{message}?? first time in a while"
+        return "first time in a while"
     if hours >= high:
-        return f"{message}. {hours:.0f} hours {period}, go outside"
+        return f"{hours:.0f} hours {period}, go outside"
     if hours >= mid:
-        return f"{message} again ({hours:.0f}h {period})"
-    return message
+        return f"again, {hours:.0f}h {period}"
+    return None

@@ -9,9 +9,9 @@ from .triggers import handle_trigger_message
 from .wordle import handle_wordle_message
 from .store import is_bot_active, is_user_opted_in, get_guild_settings, get_allowed_channels, wants_ping_mentions
 from .settings_ui import WelcomeView, WELCOME_TEXT, find_welcome_channel, send_setup_dm
-from .activities import record_seen_activities, tracked_activities, tracked_games
+from .activities import game_icon, record_seen_activities, tracked_activities, tracked_games
 from .deadlock import PartyEvent, deadlock_updates, group_message, party_message, seed_deadlock_state
-from .playtime import playtime_message, record_sessions, resume_sessions
+from .playtime import playtime_remark, record_sessions, resume_sessions
 
 ACTIVITY_PING_COOLDOWN = 3 * 60 * 60  # seconds between pings per person, per activity, per server
 # (guild_id, user_id, lowercased activity name) -> time of last ping. In memory, so it resets on restart.
@@ -37,17 +37,28 @@ def find_announce_channel(guild: discord.Guild) -> discord.TextChannel | None:
     return None
 
 
-# Posts "@player <text>". The mention always shows as a clickable @name, but only notifies players who
-# turned that on with /roast game mentions. Messages can be user-written, so nobody else is ever pinged.
-async def send_game_ping(channel: discord.TextChannel, member: discord.Member, text: str) -> None:
-    await send_ping(channel, f"{member.mention} {text}", [member])
+# Posts "@player <text>" as an embed, with the game's icon and the playtime remark (or the game's name)
+# underneath. Messages can be user-written, so nobody but the player is ever pinged.
+async def send_game_ping(
+    channel: discord.TextChannel, member: discord.Member, text: str, game: str, remark: str | None = None
+) -> None:
+    await send_ping(channel, f"{member.mention} {text}", [member], remark or game, game_icon(game))
 
 
-# Sends a message that @s the given members, notifying only the ones who turned mentions on.
-async def send_ping(channel: discord.TextChannel, content: str, members: list[discord.Member]) -> None:
+# Sends text that @s the given members as a bold embed, with an optional footer line and icon. A mention
+# inside an embed shows as a clickable @name but never notifies, so the members who turned on
+# /roast game mentions are also mentioned in the message itself, which notifies only them.
+async def send_ping(
+    channel: discord.TextChannel, text: str, members: list[discord.Member],
+    footer: str | None = None, icon_url: str | None = None,
+) -> None:
     notify = [m for m in members if wants_ping_mentions(str(m.id))]
+    embed = discord.Embed(description=f"**{text}**")
+    if footer:
+        embed.set_footer(text=footer, icon_url=icon_url)
     allowed = discord.AllowedMentions(everyone=False, roles=False, users=notify)
-    await channel.send(content, allowed_mentions=allowed)
+    content = " ".join(m.mention for m in notify) or None
+    await channel.send(content, embed=embed, allowed_mentions=allowed)
 
 
 # Party members' presences change a few seconds apart, so Deadlock events for parties are held this long
@@ -96,7 +107,7 @@ async def _post_deadlock(
         content = group_message(event, size, [(m.mention, e.hero) for m, e in group])
     print(f"{names} Deadlock {event} in {guild.name}: {content}", flush=True)
     try:
-        await send_ping(channel, content, [m for m, _ in group])
+        await send_ping(channel, content, [m for m, _ in group], "Deadlock", game_icon("Deadlock"))
     except (discord.Forbidden, discord.HTTPException) as e:
         print(f"Couldn't send Deadlock update in {guild.name}: {e}", flush=True)
 
@@ -207,9 +218,9 @@ def register_events(client: discord.Client, tree: discord.app_commands.CommandTr
         for key in due:
             _activity_last_ping[(after.guild.id, after.id, key)] = now
             name, message = games[key]
-            message = await playtime_message(after, name, message)
+            remark = await playtime_remark(after, name)
             try:
-                await send_game_ping(channel, after, message)
+                await send_game_ping(channel, after, message, name, remark)
             except (discord.Forbidden, discord.HTTPException) as e:
                 print(f"Couldn't send {name} ping in {after.guild.name}: {e}", flush=True)
 

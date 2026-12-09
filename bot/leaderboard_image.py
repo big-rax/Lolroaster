@@ -16,8 +16,6 @@ from fontTools.ttLib import TTFont
 FONT = Path(__file__).resolve().parent / "assets" / "fonts" / "Fredoka.ttf"  # variable weight, 300 to 700
 SCALE = 2  # drawn at 2x so text stays sharp when Discord scales the image
 WIDTH = 800  # layout width in CSS pixels
-# The overview is drawn wide: Discord shrinks tall images to fit the chat, which made it tiny
-WIDE_WIDTH = 1180
 NAME_LIMIT = 18
 DETAIL_LIMIT = 28
 
@@ -36,7 +34,7 @@ CSS = f"""
 .root {{ display: flex; flex-direction: column; width: 100%; background-color: {BG}; padding: 28px 32px;
         font-family: Fredoka; font-weight: 500; color: {TEXT}; }}
 .title {{ font-weight: 700; font-size: 46px; line-height: 1.1;
-         background-image: linear-gradient(to bottom, {", ".join(GRADIENT)});
+         background-image: linear-gradient(180deg, {", ".join(GRADIENT)});
          background-clip: text; color: transparent; }}
 .subtitle {{ font-size: 15px; color: {MUTED}; margin-top: 4px; margin-bottom: 18px; }}
 .card {{ display: flex; flex-direction: column; background-color: {CARD}; border: 1px solid {CARD_EDGE};
@@ -76,7 +74,7 @@ class Picture:
     subtitle: str
     sections: list[Section]
     footer: list[str]
-    layout: str = "list"  # list: cards stacked, for a full ranking; bands: one wide row per stat
+    layout: str = "list"  # list: cards stacked, for a full ranking; podium: the compact overview
 
 
 _renderer: pytakumi.Renderer | None = None
@@ -155,39 +153,45 @@ def _list(picture: Picture) -> str:
     return f'<div class="root">{_header(picture)}{"".join(cards)}{_footer(picture)}</div>'
 
 
-BANDS_CSS = """
-.band { display: flex; flex-direction: row; align-items: center; padding: 12px 18px; margin-bottom: 10px; }
-.label { display: flex; flex-direction: column; width: 270px; margin-right: 18px; }
-.label .caption { margin-top: 4px; font-size: 13px; }
-.chips { display: flex; flex-grow: 1; gap: 12px; }
-.chip { display: flex; align-items: center; width: 33%; }
-.bname { font-size: 18px; line-height: 1.15; }
-.bline { display: flex; align-items: baseline; }
-.bvalue { font-weight: 600; font-size: 20px; margin-right: 8px; }
-.bdetail { font-size: 13px; color: #C9A89A; }
+# Discord shows a chat image at most 550x350 (measured in the web app), shrinking anything bigger.
+# The podium is drawn at that size, so its text shows at the size it's drawn.
+PODIUM_WIDTH = 550
+PODIUM_CSS = """
+.root { padding: 12px 14px; }
+.phead { display: flex; align-items: baseline; margin-bottom: 8px; }
+.phead .title { font-size: 26px; margin-right: 10px; }
+.phead .subtitle { font-size: 12px; margin: 0; }
+.prow { display: flex; flex-direction: row; align-items: center; padding: 5px 10px; margin-bottom: 5px; border-radius: 8px; }
+.plabel { font-size: 11px; color: #C22099; text-transform: uppercase; letter-spacing: 0.5px; width: 118px;
+          line-height: 1.2; }
+.pwho { display: flex; flex-direction: column; flex-grow: 1; }
+.pname { font-size: 17px; line-height: 1.2; }
+.prest { display: flex; font-size: 12px; color: #C9A89A; line-height: 1.2; }
+.prest div { margin-right: 12px; }
+.pvalue { font-weight: 600; font-size: 19px; }
+.prow .place { width: 22px; height: 22px; border-radius: 11px; font-size: 12px; margin-right: 8px; }
 """
 
 
-# One wide row per stat: its name and caption on the left, the top 3 side by side.
-def _bands(picture: Picture) -> str:
-    bands = []
+# Compact: each stat's #1 large with #2 and #3 small under it, sized to show 1:1 in Discord's chat.
+def _podium(picture: Picture) -> str:
+    rows = []
     for section in picture.sections:
-        chips = []
-        for row in section.rows:
-            detail = f'<div class="bdetail">{_e(shorten(row.detail, 20))}</div>' if row.detail else ""
-            chips.append(
-                f'<div class="chip">{_place(row)}<div class="who"><div class="bname">{html.escape(row.name)}</div>'
-                f'<div class="bline"><div class="bvalue">{_e(row.value)}</div>{detail}</div></div></div>'
-            )
-        caption = f'<div class="caption">{_e(section.caption)}</div>' if section.caption else ""
-        bands.append(
-            f'<div class="card band"><div class="label"><div class="card-title">{_e(section.title)}</div>'
-            f'{caption}</div><div class="chips">{"".join(chips)}</div></div>'
+        first, rest = section.rows[0], section.rows[1:3]
+        others = "".join(f"<div>{r.place}. {html.escape(shorten(r.name, 12))} {_e(r.value)}</div>" for r in rest)
+        rest_line = f'<div class="prest">{others}</div>' if others else ""
+        rows.append(
+            f'<div class="card prow"><div class="plabel">{_e(section.title)}</div>{_place(first)}'
+            f'<div class="pwho"><div class="pname">{html.escape(first.name)}</div>{rest_line}</div>'
+            f'<div class="pvalue">{_e(first.value)}</div></div>'
         )
-    return f'<div class="root">{_header(picture)}{"".join(bands)}{_footer(picture)}</div>'
+    head = f'<div class="phead"><div class="title">{_e(picture.title)}</div>'         f'<div class="subtitle">{_e(picture.subtitle.split(" · ")[0])}</div></div>'
+    return f'<div class="root">{head}{"".join(rows)}</div>'
 
 
-LAYOUTS = {"list": (_list, WIDTH, ""), "bands": (_bands, WIDE_WIDTH, BANDS_CSS)}
+LAYOUTS = {
+    "list": (_list, WIDTH, ""), "podium": (_podium, PODIUM_WIDTH, PODIUM_CSS),
+}
 
 
 def render(picture: Picture) -> bytes:

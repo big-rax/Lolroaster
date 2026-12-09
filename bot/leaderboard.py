@@ -355,7 +355,7 @@ def board_picture(guild: discord.Guild, board: Board) -> leaderboard_image.Pictu
         title = _board_title(board)
         sections = [leaderboard_image.Section(plain(s.category.title), rows(s.entries), s.caption)
                     for s in board.sections]
-        layout = "bands"
+        layout = "podium"
     else:
         section = board.sections[0]
         title = plain(section.category.title)
@@ -366,24 +366,37 @@ def board_picture(guild: discord.Guild, board: Board) -> leaderboard_image.Pictu
     return leaderboard_image.Picture(title, subtitle, sections, footer, layout)
 
 
+# The overview image is sized to show full size in Discord, which leaves no room for captions, so
+# they go in the message text above it. None for the stat pages.
+def board_text(board: Board) -> str | None:
+    if board.page != 0:
+        return None
+    lines = [f"**{s.category.title}:** {s.caption}" for s in board.sections if s.caption]
+    if board.captions_note:
+        lines.append(f"-# {board.captions_note}")
+    return "\n".join(lines) or None
+
+
 # What to send for a board: the image, or the embed if drawing it failed. Pass to send() or edit_message().
+# content=None clears the text when the dropdown moves from the overview to a stat page.
 def board_message(guild: discord.Guild, board: Board) -> dict[str, Any]:
     view = leaderboard_view(board.monday, board.so_far, board.page, board.pages)
     try:
         png = leaderboard_image.render(board_picture(guild, board))
     except Exception as e:
         print(f"Leaderboard image failed in {guild.name}, sending the embed instead: {e!r}", flush=True)
-        return {"embed": board_embed(board), "attachments": [], "view": view}
+        return {"content": None, "embed": board_embed(board), "attachments": [], "view": view}
     file = discord.File(io.BytesIO(png), filename=f"leaderboard-{board.monday:%Y%m%d}-{board.page}.png")
-    return {"embed": None, "attachments": [file], "view": view}
+    return {"content": board_text(board), "embed": None, "attachments": [file], "view": view}
 
 
 # send() takes files= rather than attachments=, and no embed=None
 def _for_send(message: dict[str, Any]) -> dict[str, Any]:
     message = dict(message)
     message["files"] = message.pop("attachments")
-    if message["embed"] is None:
-        del message["embed"]
+    for key in ("embed", "content"):
+        if message[key] is None:
+            del message[key]
     return message
 
 

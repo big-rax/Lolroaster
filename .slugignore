@@ -6,3 +6,4 @@ skills-lock.json
 test_db.py
 run_bot.sh
 dev/
+.env.dev.example
