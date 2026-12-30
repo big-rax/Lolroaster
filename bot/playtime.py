@@ -12,7 +12,7 @@ from .store import (
     get_steam_link, is_user_opted_in, open_game_session, touch_open_game_sessions,
 )
 
-HEARTBEAT = 5 * 60  # seconds between marking open sessions as still going
+HEARTBEAT = 30 * 60  # seconds between marking open sessions as still going
 
 # Hour thresholds for the start-of-game ping. Steam only reports the last 2 weeks, so its are doubled.
 WEEK_THRESHOLDS = (5, 15)
@@ -72,6 +72,8 @@ def resume_sessions(members: list[discord.Member]) -> None:
 async def heartbeat_loop() -> None:
     while True:
         await asyncio.sleep(HEARTBEAT)
+        if all(vals is None for vals in _open.values()):
+            continue
         try:
             touch_open_game_sessions()
         except Exception as e:

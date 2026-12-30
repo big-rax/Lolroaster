@@ -7,6 +7,12 @@ from .config import BASE_DIR
 from .data import TRIGGERS
 
 
+# True if the message contains any trigger word.
+def has_trigger(content: str) -> bool:
+    content = content.lower()
+    return any(word in content for word in TRIGGERS)
+
+
 async def handle_trigger_message(message: discord.Message) -> bool:
     content = message.content.lower()
 

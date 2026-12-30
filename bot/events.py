@@ -5,7 +5,7 @@ import time
 import discord
 
 from .config import WORDLE_BOT_ID
-from .triggers import handle_trigger_message
+from .triggers import handle_trigger_message, has_trigger
 from .wordle import handle_wordle_message
 from .store import is_bot_active, is_user_opted_in, get_guild_settings, get_allowed_channels, wants_ping_mentions
 from .settings_ui import WelcomeView, WELCOME_TEXT, find_welcome_channel, send_setup_dm
@@ -166,6 +166,10 @@ def register_events(client: discord.Client, tree: discord.app_commands.CommandTr
             handled = await handle_wordle_message(message)
             if handled:
                 return
+
+        # Checked before anything that queries the database, so ordinary chat doesn't keep Neon awake
+        if not has_trigger(message.content):
+            return
         
         if not is_bot_active(str(message.guild.id) if message.guild else None, str(message.channel.id)):
             return

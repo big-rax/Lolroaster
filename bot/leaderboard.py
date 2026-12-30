@@ -522,17 +522,27 @@ async def _ensure_sofar_captions(guild: discord.Guild, monday: date) -> None:
             _sofar_attempts.pop(guild.id, None)  # it worked, so no wait before the next refresh
 
 
+# When each server's next week starts. Kept in memory so the loop can skip the database until then;
+# querying it every few minutes would keep Neon from ever scaling to zero.
+_next_check: dict[int, datetime] = {}
+
+
 # Posts last week's leaderboard once the server's week has rolled over to Monday.
 async def _post_if_due(guild: discord.Guild) -> None:
-    settings = get_guild_settings(str(guild.id))
-    if not settings["leaderboard_enabled"]:
+    now = datetime.now(timezone.utc)
+    if guild.id in _next_check and now < _next_check[guild.id]:
         return
-    current = week_monday(datetime.now(timezone.utc), server_tz(settings))
+    settings = get_guild_settings(str(guild.id))
+    tz = server_tz(settings)
+    current = week_monday(now, tz)
+    next_week = _local_midnight(current + timedelta(days=7), tz)
     last_done = settings["leaderboard_last_week"]
-    if last_done is not None and last_done >= current:
+    if not settings["leaderboard_enabled"] or (last_done is not None and last_done >= current):
+        _next_check[guild.id] = next_week
         return
     # Marked before posting so a failing post isn't retried every few minutes
     set_leaderboard_last_week(str(guild.id), current)
+    _next_check[guild.id] = next_week
     if last_done is None:
         return  # first check for this server: its first board is posted when the week in progress ends
 
@@ -604,6 +614,7 @@ def register_leaderboard(roast: app_commands.Group) -> None:
             return
         enabled = not get_guild_settings(str(interaction.guild_id))["leaderboard_enabled"]
         set_leaderboard_enabled(str(interaction.guild_id), enabled)
+        _next_check.pop(interaction.guild_id, None)  # recheck with the new setting
         if enabled:
             await interaction.response.send_message(
                 "The weekly leaderboard is on. It's posted Monday at midnight in the game ping channel."
@@ -622,6 +633,7 @@ def register_leaderboard(roast: app_commands.Group) -> None:
             )
             return
         set_leaderboard_tz(str(interaction.guild_id), timezone)
+        _next_check.pop(interaction.guild_id, None)  # the week now starts at a different time
         await interaction.response.send_message(
             f"Leaderboard weeks now run Monday to Sunday in {timezone or DEFAULT_TZ} time."
         )
