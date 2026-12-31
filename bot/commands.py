@@ -360,7 +360,11 @@ def register_commands(tree: app_commands.CommandTree, api: Pyke, ddragon: DataDr
                     except (discord.NotFound, discord.HTTPException):
                         pass
                     break
-                game = await get_live_game(api, self.linked["puuid"])
+                try:
+                    game = await get_live_game(api, self.linked["puuid"])
+                except Exception as e:
+                    print(f"Live game check failed: {e!r}", flush=True)
+                    continue
                 if game is None:
                     for child in self.children:
                         if isinstance(child, discord.ui.Button) and child.style != discord.ButtonStyle.link:
@@ -433,7 +437,12 @@ def register_commands(tree: app_commands.CommandTree, api: Pyke, ddragon: DataDr
         @discord.ui.button(label="Refresh", emoji="🔄", style=discord.ButtonStyle.primary)
         async def refresh(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
             await interaction.response.defer()
-            game = await get_live_game(api, self.linked["puuid"])
+            try:    
+                game = await get_live_game(api, self.linked["puuid"])
+            except Exception as e:
+                await interaction.followup.send("Riot not responding, try again in a few minutes.")
+                print(f"Live game check failed: {e!r}", flush=True)
+                return
             if game is None:
                 await self.disable(delete=False)
                 await interaction.delete_original_response()
@@ -465,7 +474,12 @@ def register_commands(tree: app_commands.CommandTree, api: Pyke, ddragon: DataDr
             await interaction.followup.send(f"{noun} linked a Riot account yet.")
             return
 
-        game = await get_live_game(api, linked["puuid"])
+        try:
+            game = await get_live_game(api, linked["puuid"])
+        except Exception as e:
+            await interaction.followup.send("Riot not responding, try again in a few minutes.")
+            print(f"Live game check failed: {e!r}", flush=True)
+            return
         if game is None:
             noun = "You're" if target.id == interaction.user.id else f"{target.display_name} is"
             await interaction.followup.send(f"{noun} not currently in a game.")

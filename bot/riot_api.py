@@ -184,7 +184,7 @@ async def get_match_result(api: Pyke, puuid: str, game_id: int | None = None) ->
 async def get_live_game(api: Pyke, puuid: str) -> dict | None:
     try:
         return await api.spectator.by_puuid(Region.NA, puuid)
-    except Exception:
+    except exceptions.DataNotFound:
         return None
 
 async def get_all_ranks(api: Pyke, puuid: str) -> dict:
