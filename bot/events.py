@@ -123,10 +123,8 @@ EDIT_RESPONSES = [
 def register_events(client: discord.Client, tree: discord.app_commands.CommandTree) -> None:
     @client.event
     async def on_ready() -> None:
-        activity = discord.Activity(
-            type=discord.ActivityType.watching,
-            name="Use /roast toggle if you dare...",
-        )
+        # A custom status shows the text exactly as written, without a "Watching" in front
+        activity = discord.CustomActivity(name='"/roast toggle" lets me interact with you!')
         await client.change_presence(status=discord.Status.online, activity=activity)
         await tree.sync()
         # Learn what people are already doing in Deadlock so in-progress queues/matches aren't announced late
